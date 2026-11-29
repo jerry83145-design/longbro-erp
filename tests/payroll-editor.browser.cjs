@@ -1,0 +1,103 @@
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage({ viewport: {width:1440,height:1000} });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', route => {
+      const url = route.request().url();
+      if (!url.startsWith('http://127.0.0.1:5193/') || url.includes('/src/app.js')) return route.abort();
+      return route.continue();
+    });
+    await page.goto('http://127.0.0.1:5193/');
+    await page.evaluate(async () => {
+      const payroll = document.querySelector('#payrollView');
+      document.body.replaceChildren(payroll);
+      payroll.style.display = 'block';
+      localStorage.clear();
+      const module = await import('/src/payroll-30day.js');
+      module.initPayrollPage();
+      const month = document.querySelector('#payrollMonthInput');
+      month.value = '2026-11';
+      month.dispatchEvent(new Event('change'));
+      window.testDocs = new Map();
+      window.failSave = false;
+      const snapshot = id => ({ id, exists: () => testDocs.has(id), data: () => testDocs.get(id) });
+      module.setPayrollCloudContext({ db: {}, currentUser: {uid:'test',email:'test@example.invalid'},
+        firebaseApi: { doc: (_db,_collection,id) => id, collection: () => 'systemSettings',
+          getDoc: async id => snapshot(id), getDocs: async () => ({docs:[...testDocs.keys()].map(snapshot)}),
+          serverTimestamp: () => 'test-time', setDoc: async (id,data) => {
+            if (window.failSave) throw new Error('Test connection failure');
+            testDocs.set(id, structuredClone(data));
+          } } });
+    });
+    const dialog = page.locator('.payroll-employee-editor');
+    await page.click('[data-edit-employee="PH005"]');
+    assert.equal(await dialog.locator('[name=baseSalary]').inputValue(), '32000');
+    await dialog.locator('[data-cancel]').click();
+    await page.click('#addPayrollEmployeeButton');
+    await dialog.locator('[name=id]').fill('MISTAKE');
+    await dialog.locator('[name=name]').fill('Mistaken Employee');
+    await dialog.locator('[name=hireDate]').fill('2026-11-01');
+    await dialog.locator('[type=submit]').click();
+    await dialog.waitFor({state:'hidden'});
+    await page.click('[data-edit-employee="MISTAKE"]');
+    page.once('dialog', dialog => dialog.accept());
+    await dialog.locator('[data-remove]').click();
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(await page.locator('[data-edit-employee="MISTAKE"]').count(), 0);
+    await page.click('#addPayrollEmployeeButton');
+    await dialog.locator('[name=id]').fill('TESTPT');
+    await dialog.locator('[name=name]').fill('Test Employee');
+    await dialog.locator('[name=hireDate]').fill('2026-11-01');
+    await dialog.locator('[name=employmentType]').selectOption('partTime');
+    await dialog.locator('[name=hourlyRate]').fill('220');
+    await dialog.locator('[name=mealAllowance]').fill('0');
+    await page.keyboard.press('Escape');
+    assert.equal(await dialog.isVisible(), true);
+    await page.evaluate(() => window.failSave = true);
+    await dialog.locator('[type=submit]').click();
+    await page.waitForFunction(() => document.querySelector('.payroll-employee-editor [data-status]').textContent.includes('failure'));
+    assert.equal(await dialog.locator('[name=name]').inputValue(), 'Test Employee');
+    await page.evaluate(() => window.failSave = false);
+    await dialog.locator('[type=submit]').click();
+    await dialog.waitFor({state:'hidden'});
+    const hours = page.locator('[data-payroll-id="TESTPT"][data-payroll-field="workHours"]');
+    await hours.fill('12.5');
+    await page.locator('[data-payroll-id="TESTPT"][data-payroll-field="manualLabor"]').fill('100');
+    const row = hours.locator('xpath=ancestor::tr');
+    assert.equal(await row.locator('[data-payroll-net]').innerText(), '2,650');
+    assert.equal(await row.locator('[data-payroll-field=baseSalary]').inputValue(), '2750');
+    await page.click('[data-payroll-status-action=paid]');
+    assert.equal(await page.locator('[data-payroll-status-action=paid]').count(), 1);
+    await page.click('[data-edit-employee="TESTPT"]');
+    page.once('dialog', dialog => dialog.accept());
+    await dialog.locator('[data-remove]').click();
+    await page.waitForFunction(() => document.querySelector('.payroll-employee-editor [data-status]').textContent.includes('薪資紀錄'));
+    await dialog.locator('[name=lastWorkingDate]').fill('2026-11-20');
+    await page.screenshot({path:'tests/payroll-editor-desktop.png'});
+    await page.setViewportSize({width:390,height:844});
+    await page.screenshot({path:'tests/payroll-editor-mobile.png'});
+    const box = await dialog.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 391 && box.y >= 0 && box.y + box.height <= 845);
+    await dialog.locator('[type=submit]').click();
+    await dialog.waitFor({state:'hidden'});
+    await page.locator('#payrollMonthInput').fill('2026-12');
+    await page.locator('#payrollMonthInput').dispatchEvent('change');
+    await page.waitForFunction(() => !document.querySelector('[data-payroll-id="TESTPT"]'));
+    await page.locator('#payrollMonthInput').fill('2026-11');
+    await page.locator('#payrollMonthInput').dispatchEvent('change');
+    await hours.waitFor();
+    await page.locator('[data-payroll-id="TESTPT"][data-payroll-field=ptInsuranceConfirmed]').check();
+    await page.click('[data-payroll-status-action=paid]');
+    await page.locator('[data-payroll-status-action=draft]').waitFor();
+    assert.equal(await hours.isDisabled(), true);
+    const stored = await page.evaluate(() => testDocs.get('payrollRows_2026_11').rows.find(r => r.id === 'TESTPT'));
+    assert.equal(stored.netPay, 2650);
+    assert.equal(stored.ptInsuranceConfirmed, true);
+    assert.deepEqual(errors, []);
+    console.log('Browser checks passed: add, edit, save failure recovery, PT totals, history protection, departure, responsive dialog.');
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

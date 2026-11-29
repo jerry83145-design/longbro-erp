@@ -1,5 +1,6 @@
 import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { bindEmployeeImport } from "./employee-import.js?v=20261006-employee-import";
+import { bindPayrollEmployeeEditor } from "./payroll-employee-editor.js?v=20261129";
 
 const payrollEmployeeMasterSpreadsheetId = "16JZXXikxsVGf1angzAXxZqWJXuA5Gtw3MRuXCZw8oyU";
 const payrollEmployeeMasterSheetName = "員工資料建檔";
@@ -55,6 +56,7 @@ let employeeMasterRows = [];
 let payrollStatus = getDefaultPayrollStatus();
 let payrollCloudContext = null;
 let payrollCloudLoadToken = 0;
+let employeeRegistryLoaded = false;
 const payrollReadOnlyMessage = "此帳號僅可查閱與匯出，不能新增、刪除、修改、匯入或同步資料。";
 
 function isPayrollReadOnly() {
@@ -138,6 +140,10 @@ function bindPayrollEvents() {
     if (blockPayrollReadOnly()) return;
     if (action === "paid") {
       payrollRows = readPayrollInputs().map(calculatePayrollRow);
+      if (getVisiblePayrollRows().some(row => row.employmentType === 'partTime' && !row.ptInsuranceConfirmed)) {
+        showPayrollToast('請先確認每位 PT 當月人工保費金額，再標記已發薪。');
+        return;
+      }
       payrollStatus = {
         status: "paid",
         paidAt: new Date().toISOString(),
@@ -164,6 +170,15 @@ function bindPayrollEvents() {
     savePayrollRows(getPayrollMonth(), payrollRows);
     renderPayrollSummary();
     renderPayrollPreview();
+    for (const row of getVisiblePayrollRows()) {
+      const element = table.querySelector(`[data-payroll-id="${CSS.escape(row.id)}"][data-payroll-field="baseSalary"]`);
+      if (row.employmentType === 'partTime' && element) element.value = row.baseSalary;
+      const tr = element?.closest('tr');
+      if (tr) {
+        tr.querySelector('[data-payroll-total]').textContent = formatCurrency(row.monthlySalaryTotal);
+        tr.querySelector('[data-payroll-net]').textContent = formatCurrency(row.netPay);
+      }
+    }
   });
 
   table?.addEventListener("click", (event) => {
@@ -213,7 +228,7 @@ function bindPayrollEvents() {
           });
           if (result.employeeSchemaVersion !== 2 || result.updatedCount !== batch.length) throw new Error("Google 回傳筆數不符，請重新同步確認");
           const byId = new Map(getEmployeeMasterRows().map((row) => [row.id, row]));
-          batch.forEach((row) => byId.set(row.id, row));
+          batch.forEach((row) => byId.set(row.id, { ...(byId.get(row.id) || {}), ...row }));
           employeeMasterRows = normalizeEmployeeMasterRows([...byId.values()]);
           saveEmployeeMasterRowsLocalOnly(employeeMasterRows);
           syncedCount += batch.length;
@@ -227,6 +242,96 @@ function bindPayrollEvents() {
       renderPayroll();
     },
   });
+  bindPayrollEmployeeEditor({
+    getRows: () => getEmployeeMasterRows().filter(row => !row.deletedAt),
+    getMonth: getPayrollMonth,
+    getTerms: (row, month) => {
+      const terms = getEmployeePayTerms(row, month);
+      return terms.revision && terms.revision !== 'original' ? terms : applyPayrollBaseline(month, { ...row, ...terms });
+    },
+    canEdit: () => !blockPayrollReadOnly() && !blockPaidPayrollMonth(),
+    save: saveEmployeeFromEditor,
+    remove: removeEmployeeFromEditor,
+    toast: showPayrollToast,
+  });
+}
+
+function getEmployeePayTerms(employee, month) {
+  const versions = (employee.payVersions || []).filter(item => item.effectiveMonth <= month)
+    .sort((a, b) => a.effectiveMonth.localeCompare(b.effectiveMonth));
+  return versions.at(-1) || employee;
+}
+
+async function persistEmployeeRegistry(rows) {
+  if (!canWritePayrollCloud()) throw new Error('請先登入並確認雲端連線，資料尚未儲存。');
+  const { firebaseApi, db, currentUser } = payrollCloudContext;
+  await firebaseApi.setDoc(firebaseApi.doc(db, 'systemSettings', 'payrollEmployeeRegistry'), {
+    rows: normalizeEmployeeMasterRows(rows), updatedAt: firebaseApi.serverTimestamp(), updatedBy: currentUser.email,
+  });
+  employeeRegistryLoaded = true;
+  employeeMasterRows = normalizeEmployeeMasterRows(rows);
+  saveEmployeeMasterRowsLocalOnly(employeeMasterRows);
+  payrollRows = completePayrollRows(getPayrollMonth(), payrollRows);
+  renderPayroll();
+}
+
+async function saveEmployeeFromEditor(values, editingId) {
+  if (blockPayrollReadOnly() || blockPaidPayrollMonth()) throw new Error('目前不能修改員工資料。');
+  if (!canWritePayrollCloud()) throw new Error('請先登入並確認雲端連線。');
+  const id = String(values.id || '').trim();
+  const current = getEmployeeMasterRows();
+  const previous = current.find(row => row.id === editingId);
+  if (!/^[A-Za-z0-9_-]+$/.test(id) || !values.name.trim() || !values.department.trim()) throw new Error('請填寫有效編號、姓名及部門。');
+  if (!editingId && current.some(row => row.id === id)) throw new Error('員工編號已存在，請使用其他編號。');
+  if (editingId && id !== editingId) throw new Error('既有員工編號不可修改。');
+  if (editingId && !previous) throw new Error('員工資料已變更，請重新整理。');
+  const dateValid = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value + 'T00:00:00Z')) && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+  if (!dateValid(values.hireDate) || (values.lastWorkingDate && (!dateValid(values.lastWorkingDate) || values.lastWorkingDate < values.hireDate))) throw new Error('請確認到職日及最後在職日。');
+  if (!/^\d{4}-\d{2}$/.test(values.effectiveMonth) || values.effectiveMonth !== getPayrollMonth()) throw new Error('請先切換至要生效的未發薪月份，再修改薪資設定。');
+  const numeric = {};
+  for (const field of ['baseSalary','dutyAllowance','mealAllowance','hourlyRate','laborInsuredSalary','healthInsuredSalary','healthDependentCount']) {
+    const number = Number(values[field]);
+    if (!Number.isFinite(number) || number < 0 || number > payrollMoneyMax) throw new Error('金額不可為負數或無效數字。');
+    numeric[field] = number;
+  }
+  if (!Number.isInteger(numeric.healthDependentCount) || numeric.healthDependentCount > 3) throw new Error('眷屬人數須為 0 至 3。');
+  if (numeric.healthDependentCount && !dateValid(values.healthDependentStartDate)) throw new Error('請填有效的眷屬加保日。');
+  const existingCloud = await loadPayrollDataFromCloud(values.effectiveMonth);
+  if (normalizePayrollStatus(existingCloud?.payrollStatus).status === 'paid') throw new Error('雲端此月份已發薪，不能修改。請重新整理。');
+  const originalTerms = previous ? applyPayrollBaseline(values.effectiveMonth, { ...previous }) : {};
+  const versions = [...(previous?.payVersions || (previous ? [{ ...pickPayTerms(originalTerms), effectiveMonth: '0000-01', revision: 'original' }] : []))]
+    .filter(row => row.effectiveMonth !== values.effectiveMonth);
+  versions.push({ ...pickPayTerms({ ...numeric, employmentType: values.employmentType }), effectiveMonth: values.effectiveMonth, revision: `${Date.now()}` });
+  const employee = normalizePayrollEmployeeDefinition({
+    ...(previous || {}), ...(previous ? {} : numeric), id, name: values.name.trim(), department: values.department.trim(),
+    role: values.role === '雇主' ? '雇主' : '員工', hireDate: values.hireDate, lastWorkingDate: values.lastWorkingDate,
+    healthDependentCount: numeric.healthDependentCount, healthDependentStartDate: values.healthDependentStartDate,
+    employmentType: previous?.employmentType || values.employmentType, payVersions: versions,
+  });
+  await persistEmployeeRegistry(previous ? current.map(row => row.id === id ? employee : row) : [...current, employee]);
+}
+
+function pickPayTerms(row) {
+  return { employmentType: row.employmentType === 'partTime' ? 'partTime' : 'fullTime',
+    baseSalary: Number(row.baseSalary || 0), dutyAllowance: Number(row.dutyAllowance || 0), mealAllowance: Number(row.mealAllowance ?? fixedMealAllowance),
+    hourlyRate: Number(row.hourlyRate || 0), laborInsuredSalary: Number(row.laborInsuredSalary || 0), healthInsuredSalary: Number(row.healthInsuredSalary || 0) };
+}
+
+async function removeEmployeeFromEditor(id) {
+  if (blockPayrollReadOnly() || blockPaidPayrollMonth()) throw new Error('目前不能刪除員工資料。');
+  if (!canWritePayrollCloud()) throw new Error('無法檢查雲端歷史，不能刪除。');
+  const { firebaseApi, db } = payrollCloudContext;
+  const snapshot = await firebaseApi.getDocs(firebaseApi.collection(db, 'systemSettings'));
+  const hasCloudHistory = snapshot.docs.some(doc => doc.id.startsWith('payrollRows_') && (doc.data().rows || []).some(row => row.id === id));
+  let hasLocalHistory = false;
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index);
+    if (key?.startsWith('longbroPayrollRows:')) {
+      try { if (JSON.parse(localStorage.getItem(key))?.some(row => row.id === id)) hasLocalHistory = true; } catch { /* Ignore unrelated storage. */ }
+    }
+  }
+  if (hasCloudHistory || hasLocalHistory || payrollEmployees.some(row => row.id === id)) throw new Error('員工已有薪資紀錄，請設定最後在職日，保留歷史資料。');
+  await persistEmployeeRegistry(getEmployeeMasterRows().map(row => row.id === id ? { ...row, deletedAt: new Date().toISOString() } : row));
 }
 
 function renderPayroll() {
@@ -282,6 +387,7 @@ function renderPayrollTable() {
           <th>員工編號</th>
           <th>姓名</th>
           <th>身分</th>
+          <th>PT 工時／人工保費</th>
           <th>底薪</th>
           <th>職務加給</th>
           <th>伙食津貼</th>
@@ -304,28 +410,36 @@ function renderPayrollTable() {
 }
 
 function renderPayrollTableRow(row) {
-  const disabledAttr = isPayrollMonthPaid() ? " disabled" : "";
+  const disabledAttr = isPayrollMonthPaid() || isPayrollReadOnly() ? " disabled" : "";
   return `
     <tr class="${row.id === selectedPayrollId ? "active" : ""}">
       <td>${escapePayrollHtml(row.id)}</td>
       <td>${escapePayrollHtml(row.name)}</td>
-      <td>${escapePayrollHtml(row.role)}</td>
-      <td><input data-payroll-field="baseSalary" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" max="${payrollMoneyMax}" step="1" value="${row.baseSalary}"${disabledAttr} /></td>
+      <td>${escapePayrollHtml(row.role)} / ${row.employmentType === 'partTime' ? 'PT' : '正職'}</td>
+      <td>${renderPartTimeInputs(row, disabledAttr)}</td>
+      <td><input data-payroll-field="baseSalary" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" max="${payrollMoneyMax}" step="1" value="${row.baseSalary}"${row.employmentType === 'partTime' ? ' disabled' : disabledAttr} /></td>
       <td><input data-payroll-field="dutyAllowance" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" max="${payrollMoneyMax}" step="1" value="${row.dutyAllowance || 0}"${disabledAttr} /></td>
       <td><input data-payroll-field="mealAllowance" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" max="${payrollMoneyMax}" step="1" value="${row.mealAllowance ?? fixedMealAllowance}"${disabledAttr} /></td>
-      <td><strong>${formatCurrency(row.monthlySalaryTotal)}</strong></td>
-      <td><input data-payroll-field="hireDate" data-payroll-id="${escapePayrollHtml(row.id)}" type="date" value="${escapePayrollHtml(row.hireDate)}"${disabledAttr} /></td>
+      <td><strong data-payroll-total>${formatCurrency(row.monthlySalaryTotal)}</strong></td>
+      <td>${escapePayrollHtml(row.hireDate)}</td>
       <td>${row.employedDays}</td>
-      <td><input data-payroll-field="personalLeaveDays" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" step="0.5" value="${row.personalLeaveDays || 0}"${disabledAttr} /></td>
-      <td><input data-payroll-field="sickLeaveDays" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" step="0.5" value="${row.sickLeaveDays || 0}"${disabledAttr} /></td>
+      <td><input data-payroll-field="personalLeaveDays" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" step="0.5" value="${row.personalLeaveDays || 0}"${row.employmentType === 'partTime' ? ' disabled' : disabledAttr} /></td>
+      <td><input data-payroll-field="sickLeaveDays" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" step="0.5" value="${row.sickLeaveDays || 0}"${row.employmentType === 'partTime' ? ' disabled' : disabledAttr} /></td>
       <td><input data-payroll-field="otherAllowance" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" max="${payrollMoneyMax}" step="1" value="${row.otherAllowance || 0}"${disabledAttr} /></td>
       <td><input data-payroll-field="otherDeduction" data-payroll-id="${escapePayrollHtml(row.id)}" type="number" min="0" max="${payrollMoneyMax}" step="1" value="${row.otherDeduction || 0}"${disabledAttr} /></td>
       <td>${row.billableDependentCount}</td>
       <td>${formatCurrency(row.dependentHealthPersonal)}</td>
-      <td><strong>${formatCurrency(row.netPay)}</strong></td>
+      <td><strong data-payroll-net>${formatCurrency(row.netPay)}</strong></td>
       <td><button class="secondary-button compact-button" type="button" data-payroll-preview="${escapePayrollHtml(row.id)}">預覽</button></td>
     </tr>
   `;
+}
+
+function renderPartTimeInputs(row, disabledAttr) {
+  if (row.employmentType !== 'partTime') return '-';
+  const fields = [['hourlyRate','時薪'],['workHours','當月計薪工時'],['manualLabor','本人勞保費'],['manualHealth','本人健保費'],['manualDependent','眷屬健保費'],['manualCompany','公司負擔保費']];
+  return `<div class="payroll-pt-inputs">${fields.map(([field, label]) => `<label>${label}<input type="number" min="0" max="999999" step="0.01" data-payroll-id="${escapePayrollHtml(row.id)}" data-payroll-field="${field}" value="${Number(row[field] || 0)}"${disabledAttr}></label>`).join('')}
+    <label><input type="checkbox" data-payroll-id="${escapePayrollHtml(row.id)}" data-payroll-field="ptInsuranceConfirmed" ${row.ptInsuranceConfirmed ? 'checked' : ''}${disabledAttr}>當月保費已確認</label></div>`;
 }
 
 function renderPayrollPreview() {
@@ -344,7 +458,7 @@ function renderPayrollPreview() {
 function renderEmployeeMasterTable() {
   const container = document.querySelector("#payrollEmployeeMaster");
   if (!container) return;
-  const rows = getEmployeeMasterRows();
+  const rows = getEmployeeMasterRows().filter(row => !row.deletedAt);
   container.innerHTML = `
     <table class="payroll-master-table">
       <thead>
@@ -355,6 +469,8 @@ function renderEmployeeMasterTable() {
           <th>最後在職日</th>
           <th>眷屬加保日期</th>
           <th>計費說明</th>
+          <th>聘僱類型</th>
+          <th>員工管理</th>
         </tr>
       </thead>
       <tbody>
@@ -375,10 +491,12 @@ function renderEmployeeMasterRow(row) {
     <tr>
       <td>${escapePayrollHtml(row.id)}</td>
       <td>${escapePayrollHtml(row.name)}</td>
-      <td><input data-employee-master-field="healthDependentCount" data-employee-id="${escapePayrollHtml(row.id)}" type="number" min="0" max="10" step="1" value="${row.healthDependentCount || 0}" /></td>
-      <td><input data-employee-master-field="lastWorkingDate" data-employee-id="${escapePayrollHtml(row.id)}" type="date" value="${escapePayrollHtml(getEmployeeLastWorkingDate(row))}" aria-label="最後在職日 ${escapePayrollHtml(row.id)}" /></td>
-      <td><input data-employee-master-field="healthDependentStartDate" data-employee-id="${escapePayrollHtml(row.id)}" type="date" value="${escapePayrollHtml(row.healthDependentStartDate || "")}" /></td>
+      <td>${Number(row.healthDependentCount || 0)}</td>
+      <td>${escapePayrollHtml(getEmployeeLastWorkingDate(row) || '在職')}</td>
+      <td>${escapePayrollHtml(row.healthDependentStartDate || '-')}</td>
       <td>${escapePayrollHtml(activeText)}</td>
+      <td>${getEmployeePayTerms(row, getPayrollMonth()).employmentType === 'partTime' ? 'PT' : '正職'}</td>
+      <td><button type="button" class="secondary-button compact-button" data-edit-employee="${escapePayrollHtml(row.id)}" ${isPayrollReadOnly() ? 'disabled' : ''}>編輯／離職</button></td>
     </tr>
   `;
 }
@@ -386,7 +504,7 @@ function renderEmployeeMasterRow(row) {
 function readPayrollInputs() {
   return getCalculatedRows().map((row) => {
     const findValue = (field) => document.querySelector(`[data-payroll-id="${CSS.escape(row.id)}"][data-payroll-field="${field}"]`)?.value;
-    const moneyValue = (field, fallback = 0) => Math.min(payrollMoneyMax, Math.max(0, Number(findValue(field) || fallback || 0)));
+    const moneyValue = (field, fallback = 0) => Math.min(payrollMoneyMax, Math.max(0, Number(findValue(field) ?? fallback ?? 0)));
     return {
       ...row,
       baseSalary: moneyValue("baseSalary", row.baseSalary),
@@ -397,6 +515,13 @@ function readPayrollInputs() {
       sickLeaveDays: Number(findValue("sickLeaveDays") || 0),
       otherAllowance: moneyValue("otherAllowance"),
       otherDeduction: moneyValue("otherDeduction"),
+      hourlyRate: moneyValue('hourlyRate', row.hourlyRate),
+      workHours: moneyValue('workHours', row.workHours),
+      manualLabor: moneyValue('manualLabor', row.manualLabor),
+      manualHealth: moneyValue('manualHealth', row.manualHealth),
+      manualDependent: moneyValue('manualDependent', row.manualDependent),
+      manualCompany: moneyValue('manualCompany', row.manualCompany),
+      ptInsuranceConfirmed: document.querySelector(`[data-payroll-id="${CSS.escape(row.id)}"][data-payroll-field="ptInsuranceConfirmed"]`)?.checked ?? row.ptInsuranceConfirmed ?? false,
     };
   });
 }
@@ -424,7 +549,7 @@ function completePayrollRows(month, savedRows, status = loadPayrollStatus(month)
   const rows = getPayrollEmployeeDefinitions().map((employee) => {
     const saved = Array.isArray(savedRows) ? savedRows.find((item) => item.id === employee.id) : null;
     usedIds.add(employee.id);
-    return applyPayrollBaseline(month, mergePayrollEmployee({
+    let result = applyPayrollBaseline(month, mergePayrollEmployee({
       ...employee,
       ...(saved || {}),
       personalLeaveDays: saved?.personalLeaveDays ?? saved?.leaveDays ?? (employee.id === "PH005" && month === "2026-07" ? 10 : 0),
@@ -432,10 +557,15 @@ function completePayrollRows(month, savedRows, status = loadPayrollStatus(month)
       otherAllowance: saved?.otherAllowance ?? 0,
       otherDeduction: saved?.otherDeduction ?? 0,
     }));
+    const terms = getEmployeePayTerms(employee, month);
+    if (terms.revision && terms.revision !== 'original' && saved?.payTermsRevision !== terms.revision) {
+      result = { ...result, ...pickPayTerms(terms), payTermsRevision: terms.revision, salaryBaselineVersion: payrollBaselineVersion };
+    }
+    return { ...result, name: employee.name, department: employee.department, role: employee.role, hireDate: employee.hireDate };
   });
 
   (Array.isArray(savedRows) ? savedRows : []).forEach((saved) => {
-    if (!saved?.id || usedIds.has(saved.id)) return;
+    if (!saved?.id || usedIds.has(saved.id) || getEmployeeMasterRows().some(row => row.id === saved.id && row.deletedAt)) return;
     usedIds.add(saved.id);
     rows.push(mergePayrollEmployee(saved));
   });
@@ -455,7 +585,7 @@ function getPayrollEmployeeDefinitions() {
     const base = byId.get(id) || {};
     byId.set(id, normalizePayrollEmployeeDefinition({ ...base, ...row }));
   });
-  return Array.from(byId.values());
+  return Array.from(byId.values()).filter(row => !row.deletedAt);
 }
 
 function normalizePayrollEmployeeDefinition(row) {
@@ -476,6 +606,10 @@ function normalizePayrollEmployeeDefinition(row) {
     healthInsuredSalary: Number(row?.healthInsuredSalary ?? defaultPayrollEmployeeTemplate.healthInsuredSalary),
     healthDependentCount: Math.max(0, Number(row?.healthDependentCount || 0)),
     healthDependentStartDate: normalizeDateInput(row?.healthDependentStartDate || ""),
+    employmentType: row?.employmentType === 'partTime' ? 'partTime' : 'fullTime',
+    hourlyRate: Number(row?.hourlyRate || 0),
+    payVersions: Array.isArray(row?.payVersions) ? row.payVersions : [],
+    deletedAt: row?.deletedAt || '',
   };
 }
 
@@ -541,8 +675,8 @@ function readEmployeeMasterInputs() {
     const findValue = (field) => document.querySelector(`[data-employee-id="${CSS.escape(row.id)}"][data-employee-master-field="${field}"]`)?.value;
     return {
       ...row,
-      healthDependentCount: Math.max(0, Number(findValue("healthDependentCount") || 0)),
-      healthDependentStartDate: findValue("healthDependentStartDate") || "",
+      healthDependentCount: Math.max(0, Number(findValue("healthDependentCount") ?? row.healthDependentCount ?? 0)),
+      healthDependentStartDate: findValue("healthDependentStartDate") ?? row.healthDependentStartDate ?? "",
       lastWorkingDate: findValue("lastWorkingDate") ?? getEmployeeLastWorkingDate(row),
     };
   });
@@ -740,18 +874,35 @@ async function refreshPayrollRowsFromCloud() {
   if (!payrollInitialized || !canUsePayrollCloud()) return;
   const token = ++payrollCloudLoadToken;
   const month = getPayrollMonth();
+  try {
+    const { firebaseApi, db } = payrollCloudContext;
+    const registry = await firebaseApi.getDoc(firebaseApi.doc(db, 'systemSettings', 'payrollEmployeeRegistry'));
+    if (token !== payrollCloudLoadToken || month !== getPayrollMonth()) return;
+    if (registry.exists()) {
+      employeeMasterRows = normalizeEmployeeMasterRows(registry.data().rows || []);
+      employeeRegistryLoaded = true;
+      saveEmployeeMasterRowsLocalOnly(employeeMasterRows);
+      payrollRows = completePayrollRows(month, payrollRows);
+      renderPayroll();
+    }
+  } catch (error) {
+    showPayrollToast('員工主檔讀取失敗，請重新整理後再試。');
+    return;
+  }
   if (canWritePayrollCloud()) {
     const hasLocalRows = hasPayrollRowsLocal(month);
-    const cloudData = hasLocalRows ? null : await loadPayrollDataFromCloud(month).catch((error) => {
-      console.warn("Payroll owner cloud preload failed", error);
-      return null;
-    });
+    let cloudData;
+    try { cloudData = await loadPayrollDataFromCloud(month); }
+    catch (error) {
+      showPayrollToast('薪資雲端讀取失敗，暫停同步以保護歷史資料。');
+      return;
+    }
     const cloudRows = Array.isArray(cloudData?.rows) ? cloudData.rows : null;
     const cloudMasterRows = Array.isArray(cloudData?.employeeMasterRows) ? cloudData.employeeMasterRows : null;
     const cloudStatus = normalizePayrollStatus(cloudData?.payrollStatus);
     if (token !== payrollCloudLoadToken || month !== getPayrollMonth()) return;
-    if (!hasLocalRows && cloudRows?.length) {
-      if (cloudMasterRows?.length) {
+    if ((!hasLocalRows || cloudStatus.status === 'paid') && cloudRows?.length) {
+      if (!employeeRegistryLoaded && cloudMasterRows?.length) {
         employeeMasterRows = normalizeEmployeeMasterRows(cloudMasterRows);
         saveEmployeeMasterRowsLocalOnly(employeeMasterRows);
       }
@@ -779,7 +930,7 @@ async function refreshPayrollRowsFromCloud() {
   const status = normalizePayrollStatus(cloudData?.payrollStatus);
   if (token !== payrollCloudLoadToken || !rows?.length || month !== getPayrollMonth()) return;
 
-  if (masterRows?.length) {
+  if (!employeeRegistryLoaded && masterRows?.length) {
     employeeMasterRows = normalizeEmployeeMasterRows(masterRows);
     saveEmployeeMasterRowsLocalOnly(employeeMasterRows);
   }
@@ -804,6 +955,7 @@ async function savePayrollRowsToCloud(month, rows) {
 }
 
 async function saveEmployeeMasterRowsToCloud(rows) {
+  await persistEmployeeRegistry(rows);
   return savePayrollDataToCloud(getPayrollMonth(), getCalculatedRows(), rows, payrollStatus);
 }
 
@@ -852,6 +1004,10 @@ function normalizeEmployeeMasterRows(rows) {
     if (normalized.id) byId.set(normalized.id, normalized);
   });
   return Array.from(byId.values()).map((row) => ({
+    employmentType: row.employmentType,
+    hourlyRate: row.hourlyRate,
+    payVersions: row.payVersions,
+    deletedAt: row.deletedAt,
     id: row.id,
     name: row.name,
     role: row.role,
@@ -870,6 +1026,9 @@ function normalizeEmployeeMasterRows(rows) {
 
 function cleanPayrollRowForStorage(row) {
   return {
+    employmentType: row.employmentType || 'fullTime', hourlyRate: Number(row.hourlyRate || 0), workHours: Number(row.workHours || 0),
+    manualLabor: Number(row.manualLabor || 0), manualHealth: Number(row.manualHealth || 0), manualDependent: Number(row.manualDependent || 0), manualCompany: Number(row.manualCompany || 0),
+    ptInsuranceConfirmed: Boolean(row.ptInsuranceConfirmed), payTermsRevision: row.payTermsRevision || '',
     salaryBaselineVersion: row.salaryBaselineVersion || "",
     id: row.id,
     name: row.name,
@@ -931,6 +1090,7 @@ function calculatePayrollRow(row) {
   const employedDays = lastWorkingDate && lastWorkingDate < `${month}-01`
     ? 0 : calculateEmployedDays(month, row.hireDate);
   const isEmployedInMonth = employedDays > 0;
+  if (row.employmentType === 'partTime') return calculatePartTimePayroll(row, employedDays);
   const baseSalary = Number(row.baseSalary || 0);
   const dutyAllowance = Number(row.dutyAllowance || 0);
   const mealAllowance = Number(row.mealAllowance || 0);
@@ -994,6 +1154,30 @@ function calculatePayrollRow(row) {
   };
 }
 
+function calculatePartTimePayroll(row, employedDays) {
+  const active = employedDays > 0;
+  const hourlyRate = Math.max(0, Number(row.hourlyRate || 0));
+  const workHours = Math.max(0, Number(row.workHours || 0));
+  const baseSalary = active ? Math.round(hourlyRate * workHours) : 0;
+  const dutyAllowance = active ? Number(row.dutyAllowance || 0) : 0;
+  const mealAllowance = active ? Number(row.mealAllowance || 0) : 0;
+  const regularPay = baseSalary + dutyAllowance + mealAllowance;
+  const otherAllowance = active ? Number(row.otherAllowance || 0) : 0;
+  const otherDeduction = active ? Number(row.otherDeduction || 0) : 0;
+  const laborPersonal = active ? Number(row.manualLabor || 0) : 0;
+  const healthPersonal = active ? Number(row.manualHealth || 0) : 0;
+  const dependentHealthPersonal = active ? Number(row.manualDependent || 0) : 0;
+  const companyBurdenTotal = active ? Number(row.manualCompany || 0) : 0;
+  const personalBurdenTotal = laborPersonal + healthPersonal + dependentHealthPersonal;
+  return { ...row, hourlyRate, workHours, baseSalary, dutyAllowance, mealAllowance, employedDays,
+    monthlySalaryTotal: regularPay, regularPay, grossPay: regularPay, dailyWage: 0, hourlyWage: hourlyRate,
+    personalLeaveDays: 0, sickLeaveDays: 0, personalLeaveDeduction: 0, sickLeaveDeduction: 0,
+    laborPersonal, healthPersonal, dependentHealthPersonal, personalBurdenTotal,
+    companyLabor: companyBurdenTotal, companyHealth: 0, companyBurdenTotal,
+    billableDependentCount: 0, otherAllowance, otherDeduction,
+    netPay: Math.round(regularPay + otherAllowance - otherDeduction - personalBurdenTotal) };
+}
+
 function calculateEmployedDays(month, hireDate) {
   if (!month || !hireDate) return 30;
   const monthStart = new Date(`${month}-01T00:00:00`);
@@ -1046,10 +1230,11 @@ function lookupPremium(table, insuredSalary) {
 }
 
 function buildPayslipHtml(row, month, printMode) {
+  const pt = row.employmentType === 'partTime';
   const allowanceRows = [
-    ["本薪", Math.round(row.baseSalary / 30 * row.employedDays)],
-    ["職務加給", Math.round(row.dutyAllowance / 30 * row.employedDays)],
-    ["伙食津貼", Math.round(row.mealAllowance / 30 * row.employedDays)],
+    [pt ? `時薪 ${row.hourlyRate} × ${row.workHours} 小時` : "本薪", pt ? row.baseSalary : Math.round(row.baseSalary / 30 * row.employedDays)],
+    ["職務加給", pt ? row.dutyAllowance : Math.round(row.dutyAllowance / 30 * row.employedDays)],
+    ["伙食津貼", pt ? row.mealAllowance : Math.round(row.mealAllowance / 30 * row.employedDays)],
     ["其他加成", row.otherAllowance],
   ].filter(([, amount]) => amount || printMode);
   const deductionRows = [
@@ -1090,7 +1275,7 @@ function buildPayslipHtml(row, month, printMode) {
           <tr class="net-row"><th>實領</th><td class="money" colspan="3">${formatCurrency(row.netPay)}</td></tr>
         </tbody>
       </table>
-      <p class="payslip-note">月本薪 ${formatCurrency(row.baseSalary)}，伙食津貼 ${formatCurrency(row.mealAllowance)}，合計總額 ${formatCurrency(row.monthlySalaryTotal)}。到職日 ${escapePayrollHtml(row.hireDate)}，本月在職 ${row.employedDays} 天，事假 ${row.personalLeaveDays || 0} 天，病假 ${row.sickLeaveDays || 0} 天。健保眷屬 ${row.healthDependentCount || 0} 人，眷屬加保日 ${escapePayrollHtml(row.healthDependentStartDate || "未填")}，本月計費眷屬 ${row.billableDependentCount || 0} 人。</p>
+      <p class="payslip-note">${pt ? `PT 時薪 ${row.hourlyRate}，當月計薪工時 ${row.workHours}，人工保費${row.ptInsuranceConfirmed ? '已確認' : '待確認'}。` : `月本薪 ${formatCurrency(row.baseSalary)}，伙食津貼 ${formatCurrency(row.mealAllowance)}，合計總額 ${formatCurrency(row.monthlySalaryTotal)}。到職日 ${escapePayrollHtml(row.hireDate)}，本月在職 ${row.employedDays} 天，事假 ${row.personalLeaveDays || 0} 天，病假 ${row.sickLeaveDays || 0} 天。健保眷屬 ${row.healthDependentCount || 0} 人，眷屬加保日 ${escapePayrollHtml(row.healthDependentStartDate || '未填')}，本月計費眷屬 ${row.billableDependentCount || 0} 人。`}</p>
     </article>
   `;
 }

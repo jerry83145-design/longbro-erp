@@ -1,7 +1,7 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
 import { initSalesCalculation } from "./sales-calculation.js?v=20261005-round-integer";
 import { lineEndpointConfig } from "./line-endpoint-config.js";
-import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261116-employment-baseline";
+import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
 
 const defaultOptionsByType = {
   expense: {
@@ -10941,7 +10941,7 @@ function buildDecisionPayrollSheet(payrollRows = []) {
     ["報表期間", `${lastReportSummary.start} 至 ${lastReportSummary.end}`],
     ["資料來源", rows.length ? "薪資頁雲端／本機資料" : "未讀到薪資頁資料，請先用主帳號開啟薪資頁同步"],
     [],
-    ["薪資月份", "員工編號", "姓名", "身分", "底薪", "職務加給", "伙食津貼", "月薪總額", "到職日", "在職天數", "事假", "病假", "其他加成", "其他扣款", "健保眷屬", "眷屬健保費", "實領薪資"],
+    ["薪資月份", "員工編號", "姓名", "身分", "底薪", "職務加給", "伙食津貼", "月薪總額", "到職日", "在職天數", "事假", "病假", "其他加成", "其他扣款", "健保眷屬", "眷屬健保費", "實領薪資", "聘僱類型", "時薪", "計薪工時", "PT 保費確認"],
     ...rows.map((row) => [
       row.month,
       row.id,
@@ -10960,6 +10960,10 @@ function buildDecisionPayrollSheet(payrollRows = []) {
       Number(row.billableDependentCount || 0),
       Number(row.dependentHealthPersonal || 0),
       getPayrollNetPay(row),
+      row.employmentType === 'partTime' ? 'PT' : '正職',
+      row.employmentType === 'partTime' ? Number(row.hourlyRate || 0) : '',
+      row.employmentType === 'partTime' ? Number(row.workHours || 0) : '',
+      row.employmentType === 'partTime' ? (row.ptInsuranceConfirmed ? '已確認' : '待確認') : '',
     ]),
     [],
     ["薪資合計", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", sumPayrollNetPay(rows)],
@@ -11033,7 +11037,7 @@ const payrollReportHireDateOverrides = {
 
 function normalizePayrollReportRow(row, month) {
   const hireDate = payrollReportHireDateOverrides[row.id] || row.hireDate || "";
-  const employedDays = calculatePayrollReportEmployedDays(month, hireDate);
+  const employedDays = row.employedDays ?? calculatePayrollReportEmployedDays(month, hireDate);
   if (employedDays > 0) return { ...row, month, hireDate, employedDays };
   return {
     ...row,
@@ -11134,7 +11138,7 @@ function getPayrollMonthlyTotal(row) {
 }
 
 function getPayrollNetPay(row) {
-  return Number(row.netPay || 0) || Math.max(0, getPayrollMonthlyTotal(row) + Number(row.otherAllowance || 0) - Number(row.otherDeduction || 0));
+  return row.netPay != null ? Number(row.netPay) : Math.max(0, getPayrollMonthlyTotal(row) + Number(row.otherAllowance || 0) - Number(row.otherDeduction || 0));
 }
 
 function getPayrollCompanyBurden(row) {

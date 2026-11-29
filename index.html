@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>隆博ERP</title>
-    <link rel="stylesheet" href="./styles.css?v=20261116-report-groups" />
+    <link rel="stylesheet" href="./styles.css?v=20261129-employee-manager" />
   </head>
   <body>
     <div class="dashboard-shell">
@@ -612,6 +612,7 @@
                   <input id="payrollMonthInput" type="month" />
                 </label>
                 <button id="payrollCalculateButton" type="button">計算薪資</button>
+                <a class="secondary-button" href="#payrollEmployeeManagement">員工管理</a>
                 <div id="payrollStatusPanel" class="payroll-status-panel"></div>
                 <button id="payrollPrintAllButton" class="secondary-button" type="button">輸出全員薪資單</button>
               </div>
@@ -631,12 +632,11 @@
               <div id="payrollPreview" class="payroll-preview empty-state">請先選擇一位員工預覽薪資單。</div>
             </div>
 
-            <div class="payroll-master-panel">
+            <div id="payrollEmployeeManagement" class="payroll-master-panel">
               <div class="section-heading compact">
                 <div>
                   <p class="eyebrow">EMPLOYEE MASTER</p>
                   <h2>員工資料建檔</h2>
-                  <p class="muted-text">健保眷屬人數與加保日期屬於員工主檔；薪資計算會依加保日期判斷當月是否帶入眷屬健保費。</p>
                 </div>
                 <div class="payroll-master-actions">
                   <button id="addPayrollEmployeeButton" class="secondary-button" type="button">新增員工</button>
@@ -880,6 +880,6 @@
     <div id="toast" class="toast" hidden></div>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script type="module" src="./src/app.js?v=20261116-payroll-reference"></script>
+    <script type="module" src="./src/app.js?v=20261129-employee-manager"></script>
   </body>
 </html>

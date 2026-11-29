@@ -4493,4 +4493,13 @@ textarea:focus {
  .employee-import-dialog footer { display: flex; justify-content: flex-end; gap: 12px; padding-top: 16px; flex-wrap: wrap; }
  .employee-import-dialog input[type=checkbox] { width: 18px; height: 18px; }
  .employee-import-dialog p label { display: flex; align-items: center; gap: 8px; }
+ .payroll-employee-editor form { display: flex; flex-direction: column; max-height: 75vh; }
+ .payroll-employee-editor .employee-import-scroll { min-height: 0; overflow: auto; }
+ .payroll-employee-editor [hidden] { display: none; }
+ .payroll-employee-editor label { min-width: 0; }
+ .payroll-employee-editor input, .payroll-employee-editor select { width: 100%; min-width: 0; box-sizing: border-box; }
+ .payroll-employee-editor footer { flex-shrink: 0; }
+ .payroll-pt-inputs { display: grid; grid-template-columns: repeat(2, minmax(110px, 1fr)); gap: 8px; min-width: 240px; }
+ .payroll-pt-inputs label { display: grid; gap: 4px; font-size: 12px; white-space: normal; }
+ .payroll-pt-inputs input[type=checkbox] { width: 18px; height: 18px; }
  @media (max-width: 600px) { .employee-import-fields { grid-template-columns: 1fr; } }

@@ -6,11 +6,14 @@ const source = fs.readFileSync(path.join(__dirname, '../src/app.js'), 'utf8');
 const context = vm.createContext({ inventoryCache: [], assetCache: [],
   escapeHtml: String, formatNumber: String, typeLabel: (type) => type === 'expense' ? '支出' : '收入',
   compareCategoryDetailByDate: () => 0 });
-for (const name of ['isOperatingExpenseRecord', 'isSalesRevenueRecord', 'sumOperatingExpense', 'getPeriodExpenseAmount', 'buildIncomeStatementSheet', 'renderReportCategoryGroups', 'renderCategoryRow']) {
+for (const name of ['isOperatingExpenseRecord', 'isSalesRevenueRecord', 'sumOperatingExpense', 'getPeriodExpenseAmount', 'buildIncomeStatementSheet', 'renderReportCategoryGroups', 'renderCategoryRow', 'getPayrollNetPay', 'getPayrollMonthlyTotal']) {
   const start = source.indexOf(`function ${name}(`);
   const end = source.indexOf('\nfunction ', start + 1);
   vm.runInContext(source.slice(start, end), context);
 }
+assert.equal(context.getPayrollNetPay({netPay:0,baseSalary:5000}), 0);
+assert.equal(context.getPayrollNetPay({netPay:-100,baseSalary:0}), -100);
+assert.equal(context.getPayrollNetPay({netPay:2650,employmentType:'partTime'}), 2650);
 const expense = (id, major, amount) => ({ id, type: 'expense', major, amount });
 const rows = [
   expense('operating', '營業費用', 1638403),
