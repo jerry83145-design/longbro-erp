@@ -180,11 +180,13 @@
               <button type="button" data-sales-export>匯出 Excel</button>
             </div>
             <p data-sales-status role="status" aria-live="polite"></p>
+            <div data-sales-editor>
             <p data-sales-saved-at></p>
             <div data-sales-summary></div>
             <label><input data-sales-unpaid type="checkbox" checked> 只顯示未付款／官網零元訂單（包含已付款）</label>
             <p>取消以訂單狀態「已取消／取消」判定。付款狀態沿用官網資料，補填後仍保留原始狀態。</p>
             <div data-sales-items class="sales-item-list"></div>
+            </div>
           </section>
           <section class="ledger-panel sales-record-panel">
             <div class="panel-heading"><h2>已儲存紀錄</h2></div>
@@ -880,6 +882,6 @@
     <div id="toast" class="toast" hidden></div>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script type="module" src="./src/app.js?v=20261129-employee-manager"></script>
+    <script type="module" src="./src/app.js?v=20261210-sales-collapse"></script>
   </body>
 </html>
