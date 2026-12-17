@@ -40,7 +40,7 @@ export function planProductChange(records, overrides, selected, operation, name,
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const number = value => Number(value || 0).toLocaleString('zh-TW',{maximumFractionDigits:4});
-const money = value => Number(value || 0).toLocaleString('zh-TW',{maximumFractionDigits:2});
+const money = value => Number(value || 0).toLocaleString('zh-TW',{maximumFractionDigits:0});
 export function openInventoryProductManager({type,getRows,plan,commit,history,readOnly=false}) {
   const dialog = document.createElement('dialog');
   dialog.className='inventory-product-manager';

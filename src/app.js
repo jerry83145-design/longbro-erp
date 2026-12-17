@@ -2,7 +2,7 @@ import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config
 import { initSalesCalculation } from "./sales-calculation.js?v=20261210-collapse";
 import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
-import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261217-money-format";
+import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261217-money-integer";
 
 const defaultOptionsByType = {
   expense: {
