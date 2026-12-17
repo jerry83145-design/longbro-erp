@@ -2,6 +2,7 @@ import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config
 import { initSalesCalculation } from "./sales-calculation.js?v=20261210-collapse";
 import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
+import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261217";
 
 const defaultOptionsByType = {
   expense: {
@@ -347,6 +348,7 @@ let restoreBackupDraft = null;
 let restoreBackupPlan = null;
 let recordsCache = loadLocalRecords();
 let inventoryCache = loadLocalInventoryRecords();
+let inventoryProductOverrides = loadInventoryProductOverrides();
 let assetCache = loadLocalAssetRecords();
 let bankTransactionsCache = loadLocalBankTransactions();
 let lineDraftsCache = loadLocalLineDrafts();
@@ -669,6 +671,7 @@ function isReadOnlyBlockedControl(element) {
 
 function isReadOnlyBlockedInput(element) {
   if (!isReadOnlyUser || !element?.matches?.("input, select, textarea")) return false;
+  if (element.closest('.inventory-product-manager') && element.matches('[data-search],[data-type]')) return false;
   if (readOnlyAllowedInputIds.has(element.id)) return false;
   if (element.type === "hidden") return false;
   if (element.closest?.(".match-dialog-overlay[hidden]")) return false;
@@ -2754,6 +2757,10 @@ async function createInventoryInFromExpense(record) {
     return;
   }
 
+  if (inventoryItems.some(item => inferInventoryTypeFromExpenseRecord(record, item) === 'supply')) {
+    showToast('包材已改為直接認列費用，不再新增庫存。請將包材與貨品分開記錄；原有包材歷史保留。');
+    return;
+  }
   for (const [index, item] of inventoryItems.entries()) {
     const inventoryRecord = {
       ...buildInventoryInRecordFromExpense(record, item),
@@ -8387,6 +8394,10 @@ function buildInventoryRecord() {
   const quantity = Number(inventoryQtyInput.value || 0);
   const unitCost = Number(inventoryUnitCostInput.value || 0);
   const totalCost = Number(inventoryTotalCostInput.value || quantity * unitCost || 0);
+  if (inventoryActionSelect.value === 'out' && !inventorySourceRecordInput.value && Object.values(inventoryProductOverrides).some(row => row.name === inventoryNameInput.value.trim() && row.type === inventoryTypeSelect.value)) {
+    showToast('此貨品已合併或更正類型，請先選擇庫存來源再出庫，以保留正確成本與配對。');
+    return null;
+  }
 
   if (!date || date < "2026-01-01" || date > "2035-12-31") {
     showToast("請選擇 2026-2035 之間的庫存日期。");
@@ -8461,6 +8472,9 @@ async function updateInventoryRecord(record) {
 
 async function loadInventoryRecords() {
   if (!currentUser || !db) return;
+
+  const productSettings = await firebaseApi.getDoc(firebaseApi.doc(db, 'systemSettings', 'inventoryProductOverrides'));
+  inventoryProductOverrides = productSettings.exists() ? productSettings.data().overrides || {} : {};
 
   const snapshot = await firebaseApi.getDocs(
     readableCollectionQuery("inventoryRecords", null),
@@ -8542,6 +8556,7 @@ async function handleInventoryMatch(record, button) {
 }
 
 async function addInventoryRecord(record) {
+  if (record.type === 'supply' && record.action !== 'out') throw new Error('包材已停止新增庫存，請直接記錄費用。');
   if (isConfigured) {
     const docRef = await firebaseApi.addDoc(firebaseApi.collection(db, "inventoryRecords"), {
       ...record,
@@ -9200,11 +9215,6 @@ function renderInventory() {
         <button type="button" data-inventory-summary-detail="card">看明細</button>
       </article>
       <article class="inventory-card">
-        <span>包材庫存</span>
-        <strong>${formatNumber(summary.supplyQty)} 件</strong>
-        <button type="button" data-inventory-summary-detail="supply">看明細</button>
-      </article>
-      <article class="inventory-card">
         <span>庫存成本</span>
         <strong>NT$ ${formatNumber(summary.totalCost)}</strong>
       </article>
@@ -9307,6 +9317,7 @@ function getAvailableInventoryLots(records = inventoryCache) {
 
   return lots
     .filter((record) => record.remainingQuantity > 0)
+    .map(record => ({ ...record, ...productIdentity(record, inventoryProductOverrides) }))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 
@@ -9318,6 +9329,7 @@ function isSalesInventoryOut(record) {
 }
 
 function renderInventoryRecord(record) {
+  record = { ...record, ...productIdentity(record, inventoryProductOverrides) };
   const direction = record.action === "out" ? "-" : "+";
   const unit = inventoryUnitLabels[record.type] || "件";
   return `
@@ -9340,6 +9352,68 @@ function renderInventoryRecord(record) {
 }
 
 function showInventoryTypeDetailDialog(type) {
+  if (type === 'supply') return showLegacyInventoryTypeDetailDialog(type);
+  openInventoryProductManager({ type, readOnly: isReadOnlyUser,
+    getRows: category => buildInventoryTypeDetails(category).map(row => ({ ...row, locked: row.sources.has('期初') })),
+    plan: (selected, operation, name, targetType) => {
+      const fresh = selected.flatMap(row => buildInventoryTypeDetails(row.type).filter(item => item.name === row.name));
+      if (fresh.length !== selected.length || fresh.some((row,index) => row.quantity !== selected[index].quantity || row.totalCost !== selected[index].totalCost)) throw Error('庫存數量或成本已變動，請重新開啟明細');
+      const plan = planProductChange(inventoryCache, inventoryProductOverrides, selected, operation, name, targetType);
+      plan.destinations = operation === 'type' ? buildInventoryTypeDetails(targetType).filter(row => selected.some(item => item.name === row.name && item.type !== row.type)).map(row => ({name:row.name,type:row.type,quantity:row.quantity,totalCost:row.totalCost})) : [];
+      plan.recordSnapshot = inventoryChangeFingerprint(inventoryCache);
+      return plan;
+    },
+    commit: commitInventoryProductChange,
+    history: (name, category) => { showInventoryTypeHistoryDialog(name, category); return document.body.lastElementChild; },
+  });
+}
+
+function loadInventoryProductOverrides() {
+  try { return JSON.parse(localStorage.getItem('inventoryProductOverridesPreview') || '{}'); }
+  catch { return {}; }
+}
+
+async function commitInventoryProductChange(plan) {
+  if (isReadOnlyUser) throw Error('此帳號僅可查閱。');
+  if (plan.recordSnapshot !== inventoryChangeFingerprint(inventoryCache) || overrideFingerprint(plan.before) !== overrideFingerprint(inventoryProductOverrides)) throw Error('庫存已變動，請重新開啟明細後確認');
+  if (JSON.stringify(plan.after).length > 500000) throw Error('變更設定過大，請分批處理');
+  const expectedRecords = inventoryCache.map(row => ({ ...row }));
+  const audit = { operation: plan.operation, changes: plan.changes, affectedIds: plan.affectedIds, createdAt: new Date().toISOString(), createdBy: currentUser?.email || 'local-preview' };
+  if (isConfigured) {
+    if (!currentUser || !db) throw Error('請先登入並確認連線');
+    const liveRecords = await firebaseApi.getDocs(readableCollectionQuery('inventoryRecords', null));
+    const latestRows = liveRecords.docs.map(doc=>({id:doc.id,...doc.data()})).filter(row=>!row.deletedAt);
+    if (inventoryChangeFingerprint(latestRows) !== plan.recordSnapshot) throw Error('雲端庫存已有新的進出庫或修改，請重新整理後再確認');
+    const reference = firebaseApi.doc(db, 'systemSettings', 'inventoryProductOverrides');
+    const auditRef = firebaseApi.doc(db, 'systemSettings', `inventoryProductChange_${crypto.randomUUID()}`);
+    await firebaseApi.runTransaction(db, async transaction => {
+      const settings = await transaction.get(reference);
+      const actual = settings.exists() ? settings.data().overrides || {} : {};
+      if (overrideFingerprint(actual) !== overrideFingerprint(plan.before)) throw Error('其他視窗已修改庫存設定，請重新整理後再操作');
+      for (const record of expectedRecords.filter(row => plan.affectedIds.includes(row.id))) {
+        const snapshot = await transaction.get(firebaseApi.doc(db, 'inventoryRecords', record.id));
+        const latest = snapshot.data();
+        if (!snapshot.exists() || inventoryChangeFingerprint([{id:record.id,...latest}]) !== inventoryChangeFingerprint([record])) throw Error('來源庫存已變動，請重新整理後再確認');
+      }
+      transaction.set(reference, { overrides: plan.after, updatedAt: firebaseApi.serverTimestamp(), updatedBy: currentUser.email });
+      transaction.set(auditRef, { ...audit, before: plan.before, after: plan.after });
+    });
+  } else {
+    const previous = localStorage.getItem('inventoryProductOverridesPreview');
+    try {
+      localStorage.setItem('inventoryProductOverridesPreview', JSON.stringify(plan.after));
+      localStorage.setItem(`inventoryProductChangePreview:${crypto.randomUUID()}`, JSON.stringify(audit));
+    } catch (error) {
+      if (previous === null) localStorage.removeItem('inventoryProductOverridesPreview');
+      else localStorage.setItem('inventoryProductOverridesPreview', previous);
+      throw error;
+    }
+  }
+  inventoryProductOverrides = structuredClone(plan.after);
+  renderInventory();renderLedgerInventorySync();
+}
+
+function showLegacyInventoryTypeDetailDialog(type) {
   const label = inventoryTypeLabels[type] || "庫存";
   const unit = inventoryUnitLabels[type] || "件";
   const rows = buildInventoryTypeDetails(type);
@@ -9506,12 +9580,13 @@ function showInventoryTypeHistoryDialog(name, type) {
   const unit = inventoryUnitLabels[type] || "件";
   const rows = sortInventoryRecordsByTime(
     inventoryCache.filter((record) => {
-      if (record.type !== type) return false;
-      if (record.name === name) return true;
+      const identity = productIdentity(record, inventoryProductOverrides);
+      if (identity.type === type && identity.name === name) return true;
       const sourceInventory = record.sourceInventoryId
         ? inventoryCache.find((item) => item.id === record.sourceInventoryId)
         : null;
-      return sourceInventory?.name === name;
+      const sourceIdentity = sourceInventory ? productIdentity(sourceInventory, inventoryProductOverrides) : null;
+      return sourceIdentity?.name === name && sourceIdentity.type === type;
     }),
   );
 

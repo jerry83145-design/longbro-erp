@@ -4493,6 +4493,39 @@ textarea:focus {
  .employee-import-dialog footer { display: flex; justify-content: flex-end; gap: 12px; padding-top: 16px; flex-wrap: wrap; }
  .employee-import-dialog input[type=checkbox] { width: 18px; height: 18px; }
  .employee-import-dialog p label { display: flex; align-items: center; gap: 8px; }
+ .inventory-product-manager { width: min(1600px, 96vw); max-width: 96vw; height: 92vh; max-height: 92vh; padding: 0; border: 1px solid #ccd3d4; border-radius: 8px; color: #263238; background: #fff; }
+ .inventory-product-manager[open] { display: flex; flex-direction: column; }
+ .inventory-product-manager::backdrop { background: rgb(20 35 37 / 48%); }
+ .inventory-product-manager [hidden] { display: none !important; }
+ .inventory-product-manager header, .inventory-manager-toolbar, .inventory-product-manager footer { display: flex; align-items: center; gap: 16px; padding: 14px 20px; flex-shrink: 0; flex-wrap: wrap; border-bottom: 1px solid #dce2e3; }
+ .inventory-product-manager h2 { margin: 0; font-size: 24px; }
+ .inventory-manager-search { display: flex; gap: 12px; align-items: center; margin-left: auto; }
+ .inventory-manager-search input { width: 320px; max-width: 100%; }
+ .inventory-manager-search button { flex: 0 0 40px; width: 40px; min-width: 40px; max-width: 40px; padding: 0; }
+ .inventory-product-manager label { display: grid; gap: 4px; font-size: 14px; min-width: 0; }
+ .inventory-product-manager input, .inventory-product-manager select { min-width: 0; max-width: 100%; height: 40px; padding: 8px; }
+ .inventory-product-manager input[type=checkbox] { width: 20px; height: 20px; }
+ .inventory-manager-scroll { flex: 1; min-height: 80px; overflow: auto; }
+ .inventory-manager-scroll table { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 820px; }
+ .inventory-manager-scroll th, .inventory-manager-scroll td { padding: 12px; text-align: left; border-bottom: 1px solid #dce2e3; vertical-align: top; overflow-wrap: anywhere; }
+ .inventory-manager-scroll th { position: sticky; top: 0; background: #edf4f1; z-index: 1; }
+ .inventory-manager-scroll th:first-child { width: 50px; }
+ .inventory-manager-scroll th:nth-child(2) { width: 38%; }
+ .inventory-manager-scroll small { display: block; margin-top: 6px; color: #637178; max-height: 3em; overflow: auto; }
+ .inventory-manager-scroll button { padding: 6px 10px; }
+ .inventory-product-manager footer { border-top: 1px solid #dce2e3; border-bottom: 0; }
+ .inventory-product-manager [data-preview] { display: flex; flex-direction: column; flex-shrink: 0; max-height: 32vh; overflow: hidden; padding: 12px 20px; background: #f3f8fc; border-top: 1px solid #b6cfdb; }
+ .inventory-product-manager [data-preview-body] { min-height: 0; overflow: auto; }
+ .inventory-product-manager [data-confirm-actions] { display: flex; gap: 8px; padding-top: 8px; flex-shrink: 0; }
+ .inventory-product-manager [data-status] { margin: 0; padding: 6px 20px; flex-shrink: 0; }
+ @media (max-width: 650px) {
+   .inventory-product-manager header, .inventory-manager-toolbar, .inventory-product-manager footer { gap: 8px; padding: 10px; }
+   .inventory-manager-search { width: 100%; margin: 0; }
+   .inventory-manager-search label { flex: 1; }
+   .inventory-manager-search input { width: 100%; }
+   .inventory-product-manager footer { max-height: 24vh; overflow: auto; }
+   .inventory-product-manager [data-preview] { max-height: 24vh; }
+ }
  .payroll-employee-editor form { display: flex; flex-direction: column; max-height: 75vh; }
  .payroll-employee-editor .employee-import-scroll { min-height: 0; overflow: auto; }
  .payroll-employee-editor [hidden] { display: none; }

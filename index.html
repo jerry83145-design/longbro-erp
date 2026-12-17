@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>隆博ERP</title>
-    <link rel="stylesheet" href="./styles.css?v=20261129-employee-manager" />
+    <link rel="stylesheet" href="./styles.css?v=20261217-inventory-manager" />
   </head>
   <body>
     <div class="dashboard-shell">
@@ -439,7 +439,7 @@
           <div class="placeholder-panel">
             <p class="eyebrow">INVENTORY</p>
             <h2>進銷存</h2>
-            <p class="muted-text">完整箱、散盒、散卡與包材都可入庫；散卡可由團拆入卡、拆盒入卡或玩家收購入庫。這裡先做內部庫存草稿，未來再串到銷貨成本。</p>
+            <p class="muted-text">完整箱、散盒與散卡庫存</p>
 
             <section class="opening-panel">
               <div class="section-heading compact">
@@ -480,7 +480,7 @@
                   <option value="sealedCase">完整箱</option>
                   <option value="box">散盒</option>
                   <option value="card">散卡</option>
-                  <option value="supply">包材</option>
+                  <option value="supply" hidden disabled>包材（歷史）</option>
                 </select>
               </div>
               <div class="field">
@@ -882,6 +882,6 @@
     <div id="toast" class="toast" hidden></div>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script type="module" src="./src/app.js?v=20261210-sales-collapse"></script>
+    <script type="module" src="./src/app.js?v=20261217-inventory-manager"></script>
   </body>
 </html>

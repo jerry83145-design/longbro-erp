@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../src/app.js'), 'utf8');
 const names = ['buildInventorySummary', 'isInventoryCostMissing', 'getRemainingInventoryCost', 'getAvailableInventoryLots', 'buildInventoryTypeDetails', 'addInventoryTypeDetail'];
-const context = vm.createContext({ inventoryCache: [], getRecordTimeValue: () => 0,
+const context = vm.createContext({ inventoryCache: [], inventoryProductOverrides: {}, productIdentity: row => ({name:row.name,type:row.type}), getRecordTimeValue: () => 0,
   getInventoryOpening: () => ({ sealedCaseQty: 0, boxQty: 0, cardQty: 0, supplyQty: 0, totalCost: 0 }) });
 for (const name of names) {
   const start = source.indexOf(`function ${name}(`);
