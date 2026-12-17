@@ -40,6 +40,7 @@ export function planProductChange(records, overrides, selected, operation, name,
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const number = value => Number(value || 0).toLocaleString('zh-TW',{maximumFractionDigits:4});
+const money = value => Number(value || 0).toLocaleString('zh-TW',{maximumFractionDigits:2});
 export function openInventoryProductManager({type,getRows,plan,commit,history,readOnly=false}) {
   const dialog = document.createElement('dialog');
   dialog.className='inventory-product-manager';
@@ -59,8 +60,8 @@ export function openInventoryProductManager({type,getRows,plan,commit,history,re
     const query=$('[data-search]').value.trim().toLocaleLowerCase();
     const visible=rows.filter(row=>`${row.name} ${[...row.sources].join(' ')} ${[...row.references].join(' ')}`.toLocaleLowerCase().includes(query));
     const units={sealedCase:'箱',box:'盒',card:'張'},unit=units[$('[data-type]').value];
-    $('tbody').innerHTML=visible.map(row=>`<tr><td><input type="checkbox" data-select="${esc(productKey(row))}" aria-label="選取 ${esc(row.name)}" ${selected.has(productKey(row))?'checked':''} ${readOnly||row.locked?'disabled':''}></td><td><strong>${esc(row.name)}</strong><small>${esc([...row.sources].join('、'))}</small><small>${esc([...row.references].join('、'))}</small></td><td>${number(row.quantity)} ${unit}</td><td>NT$ ${number(row.totalCost)}</td><td>NT$ ${number(row.quantity?row.totalCost/row.quantity:0)}</td><td>${esc(row.latestDate||'期初')}</td><td><button type="button" class="secondary-button" data-history="${esc(row.name)}">出入帳明細</button></td></tr>`).join('')||'<tr><td colspan="7">沒有符合的庫存</td></tr>';
-    $('[data-summary]').textContent=`目前 ${number(rows.reduce((n,r)=>n+r.quantity,0))} ${unit} · 成本 NT$ ${number(rows.reduce((n,r)=>n+r.totalCost,0))} · 待成本確認 ${number(rows.reduce((n,r)=>n+(r.pendingCount||0),0))} 筆 · 顯示 ${visible.length} 項`;
+    $('tbody').innerHTML=visible.map(row=>`<tr><td><input type="checkbox" data-select="${esc(productKey(row))}" aria-label="選取 ${esc(row.name)}" ${selected.has(productKey(row))?'checked':''} ${readOnly||row.locked?'disabled':''}></td><td><strong>${esc(row.name)}</strong><small>${esc([...row.sources].join('、'))}</small><small>${esc([...row.references].join('、'))}</small></td><td>${number(row.quantity)} ${unit}</td><td>NT$ ${money(row.totalCost)}</td><td>NT$ ${money(row.quantity?row.totalCost/row.quantity:0)}</td><td>${esc(row.latestDate||'期初')}</td><td><button type="button" class="secondary-button" data-history="${esc(row.name)}">出入帳明細</button></td></tr>`).join('')||'<tr><td colspan="7">沒有符合的庫存</td></tr>';
+    $('[data-summary]').textContent=`目前 ${number(rows.reduce((n,r)=>n+r.quantity,0))} ${unit} · 成本 NT$ ${money(rows.reduce((n,r)=>n+r.totalCost,0))} · 待成本確認 ${number(rows.reduce((n,r)=>n+(r.pendingCount||0),0))} 筆 · 顯示 ${visible.length} 項`;
     $('[data-selected]').textContent=`已勾選 ${selected.size} 項`;
     $('[data-submit]').disabled=readOnly||!selected.size;
     $('datalist').innerHTML=rows.filter(row=>selected.has(productKey(row))).map(row=>`<option value="${esc(row.name)}"></option>`).join('');
@@ -82,8 +83,8 @@ export function openInventoryProductManager({type,getRows,plan,commit,history,re
     if(event.target.closest('[data-submit]')){
       try {
         preview=plan(rows.filter(row=>selected.has(productKey(row))),$('[data-operation]').value,$('[data-name]').value,$('[data-target]').value);
-        const destinations=(preview.destinations||[]).map(row=>`<li>目的類型已有 ${esc(row.name)}（${productTypes[row.type]}）：${number(row.quantity)}，成本 NT$ ${number(row.totalCost)}；將一併彙總顯示，原本批次保留。</li>`).join('');
-        $('[data-preview]').innerHTML=`<div data-preview-body><h3>確認庫存變動</h3><ul>${preview.changes.map(row=>`<li>${esc(row.before.name)}（${productTypes[row.before.type]}） → ${esc(row.after.name)}（${productTypes[row.after.type]}） · 數量 ${number(row.quantity)} · 成本 NT$ ${number(row.totalCost)}</li>`).join('')}${destinations}</ul><p>影響 ${preview.changes.length} 個品項、${preview.affectedIds.length} 筆來源紀錄的顯示分類。數量與總成本不變，不做拆箱換算；原始資料與歷史配對保留。</p></div><div data-confirm-actions><button type="button" data-confirm>確認變更</button><button type="button" data-back class="secondary-button">返回修改</button></div>`;
+        const destinations=(preview.destinations||[]).map(row=>`<li>目的類型已有 ${esc(row.name)}（${productTypes[row.type]}）：${number(row.quantity)}，成本 NT$ ${money(row.totalCost)}；將一併彙總顯示，原本批次保留。</li>`).join('');
+        $('[data-preview]').innerHTML=`<div data-preview-body><h3>確認庫存變動</h3><ul>${preview.changes.map(row=>`<li>${esc(row.before.name)}（${productTypes[row.before.type]}） → ${esc(row.after.name)}（${productTypes[row.after.type]}） · 數量 ${number(row.quantity)} · 成本 NT$ ${money(row.totalCost)}</li>`).join('')}${destinations}</ul><p>影響 ${preview.changes.length} 個品項、${preview.affectedIds.length} 筆來源紀錄的顯示分類。數量與總成本不變，不做拆箱換算；原始資料與歷史配對保留。</p></div><div data-confirm-actions><button type="button" data-confirm>確認變更</button><button type="button" data-back class="secondary-button">返回修改</button></div>`;
         $('[data-preview]').hidden=false;setStatus('');
       }catch(error){resetPreview();setStatus(error.message);}
     }
