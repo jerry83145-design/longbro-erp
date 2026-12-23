@@ -120,6 +120,12 @@ async function run(){
           override:i<8?(['599','0','4000'][i]??'2000'):''}]
       }));
       const draft={id:'quota',name:'order_with_items.xlsx',sheet:'訂單',orders};
+      const earlier=structuredClone(draft);
+      earlier.id='earlier';
+      earlier.orders[0].items[0].override='590';
+      earlier.orders.push({...structuredClone(orders[0]),id:'fresh-one',row:183,
+        items:[{row:183,sku:'NEW-001',price:3500,quantity:1,override:'3500'}]});
+      records.push(earlier);
       records.push(draft);
       window.originalLegacy=JSON.stringify(records);
       localStorage.setItem(key,window.originalLegacy);
@@ -166,7 +172,7 @@ async function run(){
       await testRecovery(page,amount);
       await checkDraft();await state('已同步至雲端');
     }
-    await page.evaluate(()=>{
+    const failNextWrite=()=>page.evaluate(()=>{
       const put=IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put=function(...args){
         if(this.name==='catalog'){
@@ -176,6 +182,7 @@ async function run(){
         return put.apply(this,args);
       };
     });
+    await failNextWrite();
     await page.click('[data-sales-save]');
     await page.waitForFunction(()=>document.querySelector('[data-sales-status]').textContent.includes('空間不足'));
     assert.match(await page.locator('[data-sales-saved-at]').innerText(),/尚未儲存/);
@@ -206,6 +213,67 @@ async function run(){
     await reloadEmpty();
     assert.deepEqual(await summaries(),saved);
     assert.equal(await posting.locator('[data-posting-codes]').inputValue(),'123、456');
+    const dialog=page.locator('.sales-save-review');
+    const review=async()=>{
+      await page.selectOption('[data-sales-history]','earlier');
+      await page.click('[data-sales-save]');
+      await dialog.waitFor();
+    };
+    await review();
+    assert.deepEqual(await dialog.locator('[data-review-group] b').allTextContents(),['1','180','1']);
+    assert.match(await dialog.innerText(),/手填 590[\s\S]*order_with_items.xlsx[\s\S]*手填 599/);
+    const preview=async name=>{
+      assert.ok(await dialog.evaluate(el=>[el,...el.querySelectorAll('header,footer,.draft-comparison')].every(r=>r.scrollWidth<=r.clientWidth+1)));
+      if(process.env.SALES_PREVIEWS)await dialog.screenshot({path:path.join(process.env.SALES_PREVIEWS,name+'.png')});
+    };
+    await preview('save-review-desktop');
+    await dialog.locator('[data-origin]').first().click();
+    const match=page.locator('[data-sales-record-detail] .matched-order').first();
+    await match.waitFor();
+    assert.match(await match.innerText(),/sample-order-0/);
+    await match.getByText('返回草稿核對').click();
+    await dialog.locator('[data-edit-origin]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-sales-history]').value==='quota');
+    assert.equal(await amount.inputValue(),'599');
+    await review();
+    await page.setViewportSize({width:390,height:844});
+    await preview('save-review-mobile');
+    await dialog.locator('[data-review-group="repeated"]').click();
+    await dialog.locator('input').fill('sample-order-169');
+    assert.equal(await dialog.locator('article:visible').count(),1);
+    await dialog.locator('input').fill('');
+    await dialog.locator('[data-review-group="fresh"]').click();
+    assert.match(await dialog.innerText(),/fresh-one[\s\S]*3,500/);
+    await dialog.locator('[value="cancel"]').click();
+    assert.deepEqual(await summaries(),saved);
+    await page.setViewportSize({width:1280,height:900});
+    await review();await failNextWrite();
+    await dialog.locator('[data-save-fresh]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-sales-status]').textContent.includes('空間不足'));
+    assert.deepEqual(await summaries(),saved);
+    assert.equal(await amount.inputValue(),'590');
+    await review();
+    await dialog.locator('[data-save-fresh]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-sales-status]').textContent.includes('已另存 1 筆'));
+    await state('已同步至雲端');
+    await reloadEmpty();
+    const split=await summaries();
+    assert.match(split[0],/3,500.*貨號 1 種/);
+    assert.deepEqual(split.slice(1),saved);
+    await review();
+    assert.deepEqual(await dialog.locator('[data-review-group] b').allTextContents(),['0','181','1']);
+    assert.equal(await dialog.locator('[data-save-fresh]').count(),0);
+    await page.keyboard.press('Escape');
+    assert.equal(await amount.inputValue(),'590');
+    await amount.fill('599');await amount.blur();
+    await page.click('[data-sales-save]');
+    assert.deepEqual(await dialog.locator('[data-review-group] b').allTextContents(),['0','182','0']);
+    assert.equal(await dialog.locator('[data-save-fresh]').count(),0);
+    await dialog.locator('button[value="done"]').click();
+    await page.waitForSelector('[data-sales-editor]',{state:'hidden'});
+    await state('已同步至雲端');
+    assert.deepEqual(await summaries(),split);
+    console.log('PASS: draft review, corrected amounts, original navigation, cancellation, rollback, new-only save, cloud reload, no duplicate revenue.');
     await page.evaluate(()=>{window.rulesDenied=true;});
     await page.click('[data-cloud-now]');
     await state('未授權');

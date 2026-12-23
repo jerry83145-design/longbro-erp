@@ -1,6 +1,6 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
-import { initSalesCalculation } from "./sales-calculation.js?v=20261224-storage";
-import { initBonusTrial } from "./sales-bonus.js?v=20261224-storage";
+import { initSalesCalculation } from "./sales-calculation.js?v=20261224-review";
+import { initBonusTrial } from "./sales-bonus.js?v=20261224-review";
 import { initSalesTransfer } from "./sales-transfer.js?v=20261224-storage";
 import { initSalesCloud } from "./sales-cloud.js?v=20261224-storage";
 import { openSalesStore, storageFailure } from "./sales-store.js?v=20261224-storage";

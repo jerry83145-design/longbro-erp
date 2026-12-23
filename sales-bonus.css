@@ -52,6 +52,35 @@
 .order-diff { padding:12px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; font-size:14px; }
 .order-diff strong { display:inline-block; color:#865716; margin-left:12px; }
 .order-diff div { color:#505c62; font-size:13px; margin-top:4px; }
+.sales-save-review { width:min(820px,94vw); border-radius:8px; }
+.sales-save-review form { display:grid; grid-template-rows:auto minmax(0,1fr) auto; max-height:87vh; max-height:87dvh; }
+.sales-save-review header { padding-bottom:14px; }
+.sales-save-review input[type="search"] { width:100%; min-width:0; min-height:40px; }
+.sales-save-review .order-counts { margin:12px 0; }
+.sales-save-review .order-counts button { min-width:0; padding:9px 4px; font-size:14px; border:1px solid var(--line); background:var(--field); color:var(--accent-dark); }
+.sales-save-review .order-counts b { font-size:20px; margin:0; letter-spacing:0; }
+.sales-save-review .order-counts button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:white; }
+.sales-save-review .order-counts button:hover:not(:disabled) { border-color:var(--accent); }
+.draft-comparison { min-height:0; overflow:auto; overscroll-behavior:contain; }
+.draft-comparison small { display:block; font-size:13px; color:var(--muted); }
+.draft-comparison .draft-origin { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; }
+.draft-links { display:flex; flex-wrap:wrap; gap:8px; }
+.draft-links button { width:auto; }
+.draft-comparison .draft-origin button { padding:4px 12px; min-height:36px; }
+.sales-save-review footer { align-items:center; }
+.sales-save-review footer span { flex:1 1 260px; font-size:14px; }
+.sales-item-card.matched-order { background:var(--soft-warn); border-color:var(--warn); }
+.sales-item-card.matched-order > button { margin-bottom:14px; }
+@media(max-width:690px) {
+  .draft-comparison .draft-origin { grid-template-columns:minmax(0,1fr); justify-items:start; }
+  .sales-save-review.order-check footer { gap:8px; padding:10px 0 14px; }
+  .sales-save-review.order-check footer button { flex:1 0 40%; width:auto; padding:0 4px; font-size:14px; }
+}
+@media(max-height:530px) {
+  .sales-save-review form { display:block; max-height:none; }
+  .sales-save-review .draft-comparison { overflow:visible; }
+  .sales-save-review footer { position:static; }
+}
 .bonus-trial[hidden] { display:none; }
 #salesView .ledger-panel.bonus-trial { padding:clamp(14px,2vw,26px); }
 #salesView .bonus-trial .bonus-slot b { color:var(--text); }
