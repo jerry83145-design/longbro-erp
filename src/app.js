@@ -1,8 +1,9 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
-import { initSalesCalculation } from "./sales-calculation.js?v=20261223-cloud";
-import { initBonusTrial } from "./sales-bonus.js?v=20261223-cloud";
-import { initSalesTransfer } from "./sales-transfer.js?v=20261223-cloud";
-import { initSalesCloud } from "./sales-cloud.js?v=20261223-cloud";
+import { initSalesCalculation } from "./sales-calculation.js?v=20261224-storage";
+import { initBonusTrial } from "./sales-bonus.js?v=20261224-storage";
+import { initSalesTransfer } from "./sales-transfer.js?v=20261224-storage";
+import { initSalesCloud } from "./sales-cloud.js?v=20261224-storage";
+import { openSalesStore, storageFailure } from "./sales-store.js?v=20261224-storage";
 import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
 import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261223-clear-inputs";
@@ -541,9 +542,11 @@ const incomeNav = document.querySelector('[data-view="ledger"][data-type="income
 if (salesNav && incomeNav) incomeNav.before(salesNav);
 const salesRoot = document.querySelector("#salesView");
 const transferRoot = salesRoot.querySelector("[data-sales-transfer]");
+let salesStore = null, salesSession = 0;
 const salesCallbacks = {
+  getStore: () => salesStore,
   onChange: () => salesCloud.changed(),
-  canLoad: () => salesPage && !salesPage.hasPostingDrafts() && !salesPage.hasConcurrentEdit() &&
+  canLoad: () => salesStore && !bonusTrial.hasPending() && !salesPage.hasPostingDrafts() && !salesPage.hasConcurrentEdit() &&
     !document.querySelector("dialog.order-check[open]") && !document.activeElement?.matches("#salesView input, #salesView textarea"),
   onLoaded(uid) {
     const wasOpen = salesRoot.querySelector("[data-sales-bonus]").open;
@@ -557,13 +560,38 @@ const bonusTrial = initBonusTrial(salesRoot.querySelector("[data-sales-bonus]"),
 const salesPage = initSalesCalculation({ onBatchesChange: bonusTrial.update, ...salesCallbacks });
 const salesTransfer = initSalesTransfer(transferRoot, salesCallbacks);
 const salesCloud = initSalesCloud(transferRoot, salesCallbacks);
-function setSalesOwner(user) {
+async function setSalesOwner(user) {
   const uid=user?.uid || "";
-  salesRoot.classList.toggle("sales-locked", !uid);
-  salesRoot.querySelector("[data-sales-login]").hidden=!!uid;
+  if(uid && salesStore?.uid===uid)return;
+  const token=++salesSession;
+  const login=salesRoot.querySelector("[data-sales-login]");
+  salesRoot.classList.add("sales-locked");
+  login.hidden=false;
+  login.textContent=uid?"正在載入銷售紀錄…":"請使用管理帳號登入，才能查詢及同步銷售與獎金資料。";
   for(const dialog of document.querySelectorAll("dialog.sales-conflict")) dialog.close();
+  salesCloud.setOwner(null);
+  salesTransfer.setOwner("");
+  bonusTrial.setOwner("");
+  salesStore?.close();
+  salesStore=null;
+  salesPage.reloadSaved();
+  if(!uid)return;
+  try {
+    const store=await openSalesStore(uid);
+    if(token!==salesSession || auth.currentUser?.uid!==uid){store.close();return;}
+    salesStore=store;
+    salesPage.reloadSaved(true);
+  } catch(error) {
+    if(token!==salesSession)return;
+    salesStore?.close();
+    salesStore=null;
+    login.textContent="無法載入銷售紀錄："+storageFailure(error);
+    return;
+  }
   bonusTrial.setOwner(uid);
   salesTransfer.setOwner(uid);
+  salesRoot.classList.remove("sales-locked");
+  login.hidden=true;
   salesCloud.setOwner(user, firebaseApi, db, auth);
 }
 setSalesOwner(null);
@@ -832,7 +860,7 @@ document.querySelectorAll(".nav-item").forEach((button) => {
 
 topActionButton.addEventListener("click", () => {
   if (currentView === "sales") {
-    document.querySelector('[data-sales-file]')?.click();
+    if(salesStore)document.querySelector('[data-sales-file]')?.click();
     return;
   }
   if (currentView === "payroll") {

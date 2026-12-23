@@ -1,6 +1,5 @@
 // The browser keeps uncommitted sales separately. Only saved snapshots are portable.
-const salesKey='longbroSalesCalculation:v1';
-const bonusKey=uid=>'longbro:bonusTrial:v1:'+uid;
+import {salesKey,trialKey as bonusKey,writeEntries,storageFailure} from './sales-store.js?v=20261224-storage';
 const describe=data=>data.sales.length+' 份銷售紀錄、'+data.sales.reduce((n,b)=>n+(b.postings?.length||0),0)+' 行入帳標記'+(data.bonus?'，含獎金試算草稿':'');
 const nonempty=data=>data.sales.length>0||data.bonus!=null;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -36,7 +35,7 @@ export function validateSnapshot(source,uid){
 
 // Never replace edits made after the preview. A transfer leaves the other
 // modules, unsaved orders and the original source files alone.
-export function restoreSnapshot(store,uid,data,{replaceKnown=false,includeBonus=true}={}){
+export function restoreSnapshot(store,uid,data,{replaceKnown=false,includeBonus=true,guard=()=>true}={}){
   validateSnapshot(data,uid);
   const current=salesSnapshot(store,uid,includeBonus);
   if(same(current,data))return false;
@@ -46,16 +45,16 @@ export function restoreSnapshot(store,uid,data,{replaceKnown=false,includeBonus=
   const records=JSON.parse(priorSales??'[]');
   if(records.some(b=>!b.savedAt||b.modifiedSinceSave))throw Error('這台電腦有未儲存的銷售草稿，請先按「儲存紀錄」。');
   const decoded=data.sales.map(b=>({...b,orders:b.savedOrders,modifiedSinceSave:false}));
-  const write=(k,v)=>v==null?store.removeItem(k):store.setItem(k,v);
+  const entries=[[salesKey,JSON.stringify(decoded)]];
+  if(includeBonus)entries.push([bonusKey(uid),data.bonus?JSON.stringify(data.bonus):null]);
+  const unchanged=()=>guard()&&priorSales===store.getItem(salesKey)&&priorBonus===store.getItem(bonusKey(uid));
   try{
-    store.setItem(salesKey,JSON.stringify(decoded));
-    if(includeBonus)write(bonusKey(uid),data.bonus?JSON.stringify(data.bonus):null);
-  }catch{
-    write(salesKey,priorSales);
-    if(includeBonus)write(bonusKey(uid),priorBonus);
+    const write=writeEntries(store,entries,unchanged);
+    return write?write.then(()=>true):true;
+  }catch(error){
+    if(error instanceof DOMException||store.write)throw error;
     throw Error('此瀏覽器儲存空間不足，無法套用資料。');
   }
-  return true;
 }
 function downloadSnapshot(data){
   const blob=new Blob([JSON.stringify(data)],{type:'application/json'});
@@ -64,7 +63,7 @@ function downloadSnapshot(data){
   link.href=href;link.download=day+'_Parahood_銷售與獎金備份_'+Date.now()+'.json';
   link.click();setTimeout(()=>URL.revokeObjectURL(href),30000);
 }
-export function initSalesTransfer(root,{onLoaded,canLoad,onChange}){
+export function initSalesTransfer(root,{onLoaded,canLoad,onChange,getStore=()=>localStorage}){
   const status=root.querySelector('[data-transfer-status]');
   const picker=root.querySelector('[data-transfer-file]');
   let owner='';
@@ -77,7 +76,7 @@ export function initSalesTransfer(root,{onLoaded,canLoad,onChange}){
   root.querySelector('[data-transfer-export]').addEventListener('click',()=>{
     if(!owner)return;
     try{
-      const snapshot=validateSnapshot(salesSnapshot(localStorage,owner),owner);
+      const snapshot=validateSnapshot(salesSnapshot(getStore(),owner),owner);
       if(!nonempty(snapshot))throw Error('目前沒有已儲存的紀錄。');
       downloadSnapshot(snapshot);
       status.textContent='已匯出 '+describe(snapshot)+'。未儲存的銷售修改不包含在內。';
@@ -93,10 +92,11 @@ export function initSalesTransfer(root,{onLoaded,canLoad,onChange}){
       if(!nonempty(data))throw Error('這份備份沒有資料。');
       if(!canLoad())throw Error('請先儲存入帳標記並關閉編輯視窗。');
       if(!window.confirm('從「'+file.name+'」匯入 '+describe(data)+'？僅能匯入到沒有其他紀錄的瀏覽器。'))return;
-      const applied=restoreSnapshot(localStorage,uid,data);
+      const applied=await restoreSnapshot(getStore(),uid,data,{guard:()=>owner===uid&&canLoad()});
+      if(uid!==owner)return;
       if(applied){onLoaded(uid);onChange?.();}
       status.textContent=applied?'已在本機還原 '+describe(data)+'。':'本機內容相同，沒有重複匯入。';
-    }catch(err){if(uid===owner)status.textContent=err instanceof SyntaxError?'請選擇銷售與獎金備份 JSON 檔。':err.message;}
+    }catch(err){if(uid===owner)status.textContent=err instanceof SyntaxError?'請選擇銷售與獎金備份 JSON 檔。':storageFailure(err);}
   });
   return {setOwner};
 }

@@ -1,4 +1,5 @@
-import { itemAmount, isCancelled, needsSalesReview, salesTotals, diffReasons, readSalesFile } from './sales-calculation.js?v=20261223-cloud';
+import { itemAmount, isCancelled, needsSalesReview, salesTotals, diffReasons, readSalesFile } from './sales-calculation.js?v=20261224-storage';
+import {trialKey as uidKey,writeEntries,storageFailure} from './sales-store.js?v=20261224-storage';
 
 const months = ['2026-12','2027-01','2027-02'];
 const rates = {主播:9.5,行銷:3,顧問:2,小幫手:1.5};
@@ -10,7 +11,6 @@ const validDay = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && date>='2026-12-01' 
 const saved = b => b.savedOrders ?? b.orders;
 const skuText = item => String(item.sku??'').trim();
 const cents = n => Math.round(n*100);
-const uidKey = uid => 'longbro:bonusTrial:v1:'+uid;
 const readAmount = value => {
   const raw=String(value??'').trim();
   if(!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw))return null;
@@ -389,13 +389,13 @@ function editReceipts(lines,commit){
   });
   for(const field of fields)field.addEventListener('input',update);
   dialog.querySelector('[data-cash-close]').addEventListener('click',()=>dialog.close());
-  dialog.querySelector('form').addEventListener('submit',event=>{
+  dialog.querySelector('form').addEventListener('submit',async event=>{
     event.preventDefault();
     const changes=fields.map((f,i)=>({line:lines[i],raw:f.value.trim()})).filter(c=>c.raw!==c.line.manual);
     if(changes.some(c=>c.raw!==''&&readAmount(c.raw)===0)&&!window.confirm('確認有商品實收為 0 元？尚未確定金額請留白。'))return;
     if(changes.some(c=>c.raw==='')&&!window.confirm('已清空部分手填金額。這些商品會改用每日已填金額，或回到待補。確定儲存？'))return;
     try{
-      if(!changes.length||commit(changes))dialog.close();
+      if(!changes.length||await commit(changes))dialog.close();
       else status.textContent='儲存失敗，請保留輸入內容並核對其他分頁。';
     }catch(error){status.textContent=error.message;}
   });
@@ -455,8 +455,9 @@ function chooseGroups(file,config,batches){
   });
 }
 
-export function initBonusTrial(root,{onChange}={}) {
+export function initBonusTrial(root,{onChange,getStore=()=>localStorage}={}) {
   let batches=[], uid='', config, month=months[0], snapshot, result;
+  let pending=0,committed;
   const summaries=new WeakMap();
   const summaryFor=batch=>{
     const orders=saved(batch);
@@ -473,15 +474,15 @@ export function initBonusTrial(root,{onChange}={}) {
       dialog.close();dialog.remove();
     }
     uid=next;root.hidden=true;root.open=false;content.replaceChildren();message.textContent='';
-    config=null;result=null;
+    committed=config=null;result=null;pending=0;
     if(!uid)return;
     root.hidden=false;
     try{
-      snapshot=localStorage.getItem(uidKey(uid));
+      snapshot=getStore().getItem(uidKey(uid));
       const initial=snapshot?JSON.parse(snapshot):defaults();
       initial.finals??=[];
       if(!Array.isArray(initial.finals)||!initial.dates||!initial.terms)throw Error();
-      config=initial;
+      committed=config=initial;
       message.textContent='管理者試算草稿，未寫入帳務或薪資。';
     }catch{message.textContent='讀不到本機試算草稿，請保留瀏覽器資料。';}
   }
@@ -621,17 +622,31 @@ export function initBonusTrial(root,{onChange}={}) {
     }else return;
     saveDraft(next);
   });
-  function saveDraft(next){
+  async function saveDraft(next){
+    const store=getStore(),owner=uid,storage=uidKey(uid);
+    const active=()=>uid===owner&&getStore()===store;
+    pending++;
+    config=next;
     try{
-      const storage=uidKey(uid);
-      if(localStorage.getItem(storage)!==snapshot)throw Error();
       const nextString=JSON.stringify(next);
-      localStorage.setItem(storage,nextString);
-      config=next;snapshot=nextString;
+      const write=writeEntries(store,[[storage,nextString]],()=>active()&&store.getItem(storage)===snapshot);
+      if(write)await write;
+      if(!active())return false;
+      snapshot=nextString;committed=next;
+    }catch(error){
+      if(active()&&config===next){
+        config=committed;
+        message.textContent='本次修改未儲存：'+storageFailure(error);
+        render();
+      }
+      return false;
+    }finally{if(active())pending--;}
+    if(config===next){
       message.textContent='已儲存試算草稿，未寫入帳務或薪資。';
-      onChange?.();
-    }catch{message.textContent='本次修改未儲存，請檢查其他分頁與瀏覽器可用空間。';render();return false;}
-    render();return true;
+      render();
+    }
+    onChange?.();
+    return true;
   }
-  return {setOwner,update(next){batches=next;render();}};
+  return {setOwner,hasPending:()=>pending>0,update(next){batches=next;render();}};
 }

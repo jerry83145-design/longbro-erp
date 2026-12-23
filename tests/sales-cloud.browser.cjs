@@ -1,6 +1,53 @@
 const {chromium}=require('playwright');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
 const base='https://sales-test.invalid/',root=path.resolve(__dirname,'..');
+const checkExcel=process.env.TEST_SALES_EXCEL==='1';
+async function testIsolatedStores(page){
+  const result=await page.evaluate(async()=>{
+    const {openSalesStore,salesKey,trialKey}=await import('/src/sales-store.js');
+    const {restoreSnapshot,salesSnapshot}=await import('/src/sales-transfer.js');
+    const uid='second-manager';
+    const owner=await openSalesStore('simulated-admin');
+    const first=await openSalesStore(uid),stale=await openSalesStore(uid);
+    try{
+      const rolledBack=!JSON.parse(owner.getItem(salesKey)).find(b=>b.id==='quota').savedAt;
+      const isolated=first.getItem(salesKey)==='[]';
+      const bonus={dates:{},terms:{},finals:[]};
+      const data={format:'parahood-sales-1',uid,bonus,sales:[{id:'test',name:'new',savedAt:'2026-12-24',savedOrders:[]}]};
+      await restoreSnapshot(first,uid,data);
+      let refused=false;
+      try{await stale.saveBatch('test',null,()=>true);}
+      catch(e){refused=e.message.includes('其他分頁');}
+      const fresh=await openSalesStore(uid);
+      try{
+        const restored=salesSnapshot(fresh,uid);
+        return {rolledBack,isolated,refused,name:restored.sales[0].name,bonus:fresh.getItem(trialKey(uid))===JSON.stringify(bonus)};
+      }finally{fresh.close();}
+    }finally{owner.close();first.close();stale.close();}
+  });
+  assert.deepEqual(result,{rolledBack:true,isolated:true,refused:true,name:'new',bonus:true});
+}
+async function testRecovery(page,amount){
+  const download=page.waitForEvent('download');
+  await page.click('[data-sales-export]');
+  const buffer=await fs.readFile(await (await download).path());
+  const restore=()=>page.locator('[data-sales-file]').setInputFiles({name:'sales-backup.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer});
+  const notice=text=>page.waitForFunction(t=>document.querySelector('[data-sales-status]').textContent.includes(t),text);
+  await page.selectOption('[data-sales-history]','demo');
+  await restore();await notice('未儲存草稿');
+  await page.selectOption('[data-sales-history]','quota');
+  await restore();await notice('未重複匯入');
+  await amount.fill('120');await amount.blur();await notice('草稿已存');
+  page.once('dialog',d=>d.dismiss());
+  await restore();await notice('未還原');
+  assert.equal(await amount.inputValue(),'120');
+  page.once('dialog',d=>d.accept());
+  await restore();await notice('已還原草稿金額');
+  assert.equal(await amount.inputValue(),'599');
+  assert.equal(await page.locator('[data-sales-items] [data-field=override]').nth(1).inputValue(),'0');
+  assert.equal(await page.locator('[data-sales-history] option[value="quota"]').count(),1);
+  console.log('PASS: Excel export / repair roundtrip, saved-batch protection, no-op, cancel, zero and confirm.');
+}
 async function run(){
   const browser=await chromium.launch({channel:'chrome',headless:true});
   try {
@@ -10,6 +57,7 @@ async function run(){
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
       const url=route.request().url();
+      if(checkExcel&&url==='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js')return route.continue();
       if(!url.startsWith(base))return route.abort();
       const relative=new URL(url).pathname.slice(1)||'index.html';
       const file=path.resolve(root,relative);
@@ -60,11 +108,41 @@ async function run(){
     assert.equal(await page.locator('[data-sales-records]').isVisible(),false);
     const login=()=>page.evaluate(()=>window.mockSalesAuth({uid:'simulated-admin'}));
     const state=text=>page.waitForFunction(t=>document.querySelector('[data-cloud-status]').textContent.includes(t),text);
+    // Reproduce the legacy failure with an imported draft that fits until a
+    // second copy of the 170 retained and 11 cancelled orders is appended.
+    const legacyError=await page.evaluate(()=>{
+      const key='longbroSalesCalculation:v1';
+      const records=JSON.parse(localStorage.getItem(key));
+      const orders=Array.from({length:181},(_,i)=>({
+        id:'sample-order-'+i,original:i<8?0:2000,row:i+2,
+        status:i<170?'已成立':'已取消',payment:i<8?'未付款':'已付款',
+        items:[{row:i+2,sku:'SKU-'+i%10,name:'sample',spec:'',price:2000,quantity:1,
+          override:i<8?(['599','0','4000'][i]??'2000'):''}]
+      }));
+      const draft={id:'quota',name:'order_with_items.xlsx',sheet:'訂單',orders};
+      records.push(draft);
+      window.originalLegacy=JSON.stringify(records);
+      localStorage.setItem(key,window.originalLegacy);
+      for(let n=1024*1024;n>=1024;n/=2){
+        try{while(true)localStorage.setItem('pad-'+localStorage.length,'x'.repeat(n));}
+        catch(e){if(e.name!=='QuotaExceededError')throw e;}
+      }
+      draft.savedOrders=orders;
+      try{localStorage.setItem(key,JSON.stringify(records));}
+      catch(e){return e.name;}
+    });
+    assert.equal(legacyError,'QuotaExceededError');
     await login();await state('已同步至雲端');
     const reloadEmpty=async()=>{
-      await page.evaluate(()=>{
+      await page.evaluate(async()=>{
         window.mockSalesAuth(null);
         localStorage.clear();
+        // This isolated test origin stands in for a second device.
+        await new Promise((resolve,reject)=>{
+          const request=indexedDB.deleteDatabase('longbro-sales');
+          request.onsuccess=resolve;
+          request.onerror=()=>reject(request.error);
+        });
       });
       await page.reload();
       await page.evaluate(()=>document.querySelector('#salesView').style.display='block');
@@ -76,15 +154,58 @@ async function run(){
     const pending=initial.map(t=>Number(t.match(/待補填 (\d+) 列/)[1]));
     assert.equal(pending.filter(n=>n>0).length,9);
     assert.equal(pending.reduce((a,b)=>a+b,0),11);
-    await reloadEmpty();
+    const checkDraft=async()=>{
+      const summary=await page.locator('[data-sales-summary]').innerText();
+      assert.match(summary,/338,599/);
+      assert.match(summary,/保留訂單 170 筆\s+已取消 11 筆\s+未付款 8 筆\s+待補填商品 0 列/);
+    };
+    await checkDraft();
+    const amount=page.locator('[data-sales-items] [data-field=override]').first();
+    if(checkExcel){
+      assert.equal(await page.evaluate(()=>!!window.XLSX),true);
+      await testRecovery(page,amount);
+      await checkDraft();await state('已同步至雲端');
+    }
+    await page.evaluate(()=>{
+      const put=IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put=function(...args){
+        if(this.name==='catalog'){
+          IDBObjectStore.prototype.put=put;
+          throw new DOMException('Quota exceeded','QuotaExceededError');
+        }
+        return put.apply(this,args);
+      };
+    });
+    await page.click('[data-sales-save]');
+    await page.waitForFunction(()=>document.querySelector('[data-sales-status]').textContent.includes('空間不足'));
+    assert.match(await page.locator('[data-sales-saved-at]').innerText(),/尚未儲存/);
     assert.deepEqual(await summaries(),initial);
-    await page.click('[data-posting-editor]>summary');
-    await page.fill('[data-posting-codes]','123、456');
-    await page.click('[data-posting-save]');
+    await checkDraft();
+    await testIsolatedStores(page);
+    await amount.fill('598');await amount.blur();
+    await amount.fill('599');await page.click('[data-sales-save]');
+    await page.waitForSelector('[data-sales-record-view="quota"]');
+    await state('已同步至雲端');
+    const saved=await summaries();
+    assert.match(saved[0],/338,599.*貨號 10 種.*待補填 0 列/);
+    assert.deepEqual(saved.slice(1),initial);
+    assert.equal(await page.evaluate(()=>window.originalLegacy===localStorage.getItem('longbroSalesCalculation:v1')),true);
+    await page.evaluate(()=>{window.mockSalesAuth(null);window.rulesDenied=true;});
+    await login();await state('未授權');
+    assert.deepEqual(await summaries(),saved);
+    await checkDraft();
+    await reloadEmpty();
+    assert.deepEqual(await summaries(),saved);
+    await page.selectOption('[data-sales-history]','quota');
+    await checkDraft();
+    const posting=page.locator('[data-posting-id="demo"]');
+    await posting.locator('[data-posting-editor]>summary').click();
+    await posting.locator('[data-posting-codes]').fill('123、456');
+    await posting.locator('[data-posting-save]').click();
     await state('已同步至雲端');
     await reloadEmpty();
-    assert.deepEqual(await summaries(),initial);
-    assert.equal(await page.inputValue('[data-posting-codes]'),'123、456');
+    assert.deepEqual(await summaries(),saved);
+    assert.equal(await posting.locator('[data-posting-codes]').inputValue(),'123、456');
     await page.evaluate(()=>{window.rulesDenied=true;});
     await page.click('[data-cloud-now]');
     await state('未授權');
@@ -94,7 +215,7 @@ async function run(){
     assert.equal(await page.locator('[data-sales-records]').isVisible(),false);
     assert.equal(await page.locator('[data-sales-transfer]').isVisible(),false);
     assert.deepEqual(errors,[]);
-    console.log('PASS: 52 mixed-format batches, 11 pending rows, owner sync, autosave, new-browser load, permission failure, sign-out.');
+    console.log('PASS: quota, rollback, retry, 52 prior batches + 170 kept / 11 cancelled / 338599, offline sign-in, cloud round trip, postings, sign-out.');
   }finally{await browser.close();}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

@@ -15,7 +15,7 @@ const out=process.env.BONUS_PREVIEWS;
     const url=new URL(route.request().url()),file=url.pathname.slice(1);
     if(url.origin+'/'!==base) return route.abort();
     if(!file) return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/sales-bonus.css"><style>body{padding:16px}#salesView{display:block}</style>'+section});
-    if(!['styles.css','sales-bonus.css','src/sales-calculation.js','src/sales-bonus.js','src/sales-transfer.js'].includes(file))return route.abort();
+    if(!['styles.css','sales-bonus.css','src/sales-calculation.js','src/sales-bonus.js','src/sales-transfer.js','src/sales-store.js'].includes(file))return route.abort();
     return route.fulfill({path:path.join(root,file),contentType:file.endsWith('.js')?'text/javascript':'text/css'});
   });
   async function load(){

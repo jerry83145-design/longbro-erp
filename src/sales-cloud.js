@@ -1,8 +1,6 @@
-import {validOrders,validateSnapshot} from './sales-transfer.js?v=20261223-cloud';
+import {validOrders,validateSnapshot} from './sales-transfer.js?v=20261224-storage';
+import {salesKey as SALES,trialKey,trackingKey,writeEntries,storageFailure} from './sales-store.js?v=20261224-storage';
 
-const SALES='longbroSalesCalculation:v1';
-const trialKey=uid=>'longbro:bonusTrial:v1:'+uid;
-const trackingKey=uid=>'longbro:salesSync:v1:'+uid;
 const chunkSize=700000, maxParts=12;
 const textEncoder=new TextEncoder();
 const badData=()=>Error('資料格式不完整，已保留本機及雲端版本。');
@@ -97,34 +95,32 @@ export function firestoreSales(api,db,uid,isActive){
   };
 }
 
-function applyCloud(store,uid,data){
-  const actions=[[SALES,JSON.stringify(data.records)],[trialKey(uid),data.bonus==null?null:JSON.stringify(data.bonus)]];
-  const undo=actions.map(([k])=>[k,store.getItem(k)]);
-  const write=([k,v])=>v===null?store.removeItem(k):store.setItem(k,v);
-  try{actions.forEach(write);}
-  catch{
-    undo.forEach(write);
-    throw Error('本機空間不足，雲端資料仍保留。請先備份本機紀錄。');
-  }
+function applyCloud(store,uid,data,version,hash,guard){
+  return writeEntries(store,[
+    [SALES,JSON.stringify(data.records)],
+    [trialKey(uid),data.bonus==null?null:JSON.stringify(data.bonus)],
+    [trackingKey(uid),JSON.stringify({version,hash})]
+  ],guard);
 }
 
 // Track a device's last acknowledged revision and its corresponding local
 // contents. Never infer which conflicting accounting record is correct.
 export async function syncSales({store,uid,remote,active,canLoad,onLoaded}){
+  await store.assertCurrent?.();
   const local=validate(currentData(store,uid),uid);
   const json=JSON.stringify(local),hash=await fingerprint(json);
   const markerKey=trackingKey(uid);
   const marker=store.getItem(markerKey);
   const base=marker?JSON.parse(marker):null;
   const cloud=await remote.read(base?.version);
+  await store.assertCurrent?.();
   const check=()=>{
     if(!active()||marker!==store.getItem(markerKey)||JSON.stringify(currentData(store,uid))!==json)
       throw Error('資料剛有變動，請重新同步。');
   };
   check();
-  const ack=(version,digest)=>{
-    if(active())store.setItem(markerKey,JSON.stringify({version,hash:digest}));
-  };
+  const ack=(version,digest)=>writeEntries(store,[[markerKey,JSON.stringify({version,hash:digest})]],
+    ()=>active()&&marker===store.getItem(markerKey));
   if(!cloud.version&&empty(local))return {message:'目前沒有銷售或獎金資料。若舊資料在另一台電腦，請先在原瀏覽器登入。'};
   if(!cloud.version&&base)throw Error('找不到原雲端版本，已保留本機資料，請先核對。');
   if(cloud.version&&cloud.version!==base?.version){
@@ -132,27 +128,26 @@ export async function syncSales({store,uid,remote,active,canLoad,onLoaded}){
     const digest=await fingerprint(cloud.json);
     check();
     if(hash===digest){
-      ack(cloud.version,hash);return {message:'雲端與本機相同 · '+describe(local)};
+      await ack(cloud.version,hash);return {message:'雲端與本機相同 · '+describe(local)};
     }
     if(base?hash!==base.hash:!empty(local)){
       return {conflict:true,local,other,version:cloud.version,message:'兩台電腦的紀錄不同，已暫停同步，沒有覆蓋或合併。'};
     }
     if(!canLoad())throw Error('雲端有新版本。請先儲存正在編輯的內容，再按「立即同步」。');
-    applyCloud(store,uid,other);
-    onLoaded(uid);
-    ack(cloud.version,digest);
+    await applyCloud(store,uid,other,cloud.version,digest,()=>{check();return canLoad();});
+    if(active())onLoaded(uid);
     return {message:'已從雲端載入 · '+describe(other)};
   }
   if(base?.hash===hash)return {message:'已同步 · '+describe(local)};
   if(empty(local))throw Error('本機是空的，未清空雲端。請先核對原電腦資料。');
   const version=await remote.write(cloud.version,json);
   if(!active())return {};
-  if(marker===store.getItem(markerKey))ack(version,hash);
+  if(marker===store.getItem(markerKey))await ack(version,hash);
   if(JSON.stringify(currentData(store,uid))!==json)return {again:true,message:'本機有新修改，繼續同步中。'};
   return {message:'已同步至雲端 · '+describe(local)};
 }
 
-export function initSalesCloud(root,{onLoaded,canLoad}){
+export function initSalesCloud(root,{onLoaded,canLoad,getStore=()=>localStorage}){
   const status=root.querySelector('[data-cloud-status]');
   const button=root.querySelector('[data-cloud-now]');
   const resolve=root.querySelector('[data-cloud-resolve]');
@@ -161,6 +156,7 @@ export function initSalesCloud(root,{onLoaded,canLoad}){
     if(session===s)status.textContent=message;
   }
   function failure(s,err){
+    if(err instanceof DOMException){report(s,'同步未完成：'+storageFailure(err));return;}
     const denied=String(err?.code).includes('permission-denied');
     const known=err instanceof Error&&/[\u3400-\u9fff]/.test(err.message);
     report(s,denied?'雲端未授權。資料仍在本機，請確認管理帳號與同步權限。':
@@ -200,13 +196,13 @@ export function initSalesCloud(root,{onLoaded,canLoad}){
     status.textContent='';resolve.hidden=true;button.disabled=true;
     if(!user?.uid)return;
     const uid=user.uid;
-    const s={uid,store:localStorage,onLoaded,canLoad,active:()=>session===s&&auth.currentUser?.uid===uid};
+    const s={uid,store:getStore(),onLoaded,canLoad,active:()=>session===s&&auth.currentUser?.uid===uid};
     session=s;
     s.remote=firestoreSales(api,db,uid,s.active);
     s.stop=s.remote.watch(version=>{
       if(!s.active())return;
       let base;
-      try{base=JSON.parse(localStorage.getItem(trackingKey(uid))||'null');}catch{report(s,'讀不到同步版本，請先備份。');return;}
+      try{base=JSON.parse(s.store.getItem(trackingKey(uid))||'null');}catch{report(s,'讀不到同步版本，請先備份。');return;}
       if(version&&version!==base?.version)schedule(s,450);
     },err=>failure(s,err));
     sync(s);
@@ -243,14 +239,18 @@ export function initSalesCloud(root,{onLoaded,canLoad}){
         const local=JSON.stringify(conflict.local),cloud=JSON.stringify(conflict.other);
         const hash=await fingerprint(choice==='local'?local:cloud);
         const now=await s.remote.read(conflict.version);
-        if(!s.active()||!canLoad()||now.version!==conflict.version||JSON.stringify(currentData(s.store,s.uid))!==local)
-          throw Error('資料或編輯狀態已變動，請重新同步。');
+        await s.store.assertCurrent?.();
+        const safe=()=>s.active()&&canLoad()&&now.version===conflict.version&&JSON.stringify(currentData(s.store,s.uid))===local;
+        if(!safe())throw Error('資料或編輯狀態已變動，請重新同步。');
         let version=conflict.version;
         if(choice==='remote'){
-          applyCloud(s.store,s.uid,conflict.other);onLoaded(s.uid);
-        }else version=await s.remote.write(version,local);
+          await applyCloud(s.store,s.uid,conflict.other,version,hash,safe);
+          if(s.active())onLoaded(s.uid);
+        }else{
+          version=await s.remote.write(version,local);
+          if(s.active())await writeEntries(s.store,[[trackingKey(s.uid),JSON.stringify({version,hash})]],s.active);
+        }
         if(!s.active())return;
-        s.store.setItem(trackingKey(s.uid),JSON.stringify({version,hash}));
         s.conflict=null;report(s,'已依選擇同步。');
       }catch(err){failure(s,err);}
       finally{if(s.active()){s.busy=false;button.disabled=false;resolve.hidden=!s.conflict;schedule(s,500);}}
