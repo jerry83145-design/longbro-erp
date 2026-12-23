@@ -1,5 +1,8 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
-import { initSalesCalculation } from "./sales-calculation.js?v=20261210-collapse";
+import { initSalesCalculation } from "./sales-calculation.js?v=20261223-cloud";
+import { initBonusTrial } from "./sales-bonus.js?v=20261223-cloud";
+import { initSalesTransfer } from "./sales-transfer.js?v=20261223-cloud";
+import { initSalesCloud } from "./sales-cloud.js?v=20261223-cloud";
 import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
 import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261223-clear-inputs";
@@ -536,7 +539,34 @@ restoreOrder(".sidebar-nav", ".nav-item", "sidebarNavOrder", getNavKey);
 const salesNav = document.querySelector('[data-view="sales"]');
 const incomeNav = document.querySelector('[data-view="ledger"][data-type="income"]');
 if (salesNav && incomeNav) incomeNav.before(salesNav);
-initSalesCalculation();
+const salesRoot = document.querySelector("#salesView");
+const transferRoot = salesRoot.querySelector("[data-sales-transfer]");
+const salesCallbacks = {
+  onChange: () => salesCloud.changed(),
+  canLoad: () => salesPage && !salesPage.hasPostingDrafts() && !salesPage.hasConcurrentEdit() &&
+    !document.querySelector("dialog.order-check[open]") && !document.activeElement?.matches("#salesView input, #salesView textarea"),
+  onLoaded(uid) {
+    const wasOpen = salesRoot.querySelector("[data-sales-bonus]").open;
+    bonusTrial.setOwner("");
+    salesPage.reloadSaved();
+    bonusTrial.setOwner(uid);
+    if(wasOpen) salesRoot.querySelector("[data-sales-bonus]").open=true;
+  }
+};
+const bonusTrial = initBonusTrial(salesRoot.querySelector("[data-sales-bonus]"), salesCallbacks);
+const salesPage = initSalesCalculation({ onBatchesChange: bonusTrial.update, ...salesCallbacks });
+const salesTransfer = initSalesTransfer(transferRoot, salesCallbacks);
+const salesCloud = initSalesCloud(transferRoot, salesCallbacks);
+function setSalesOwner(user) {
+  const uid=user?.uid || "";
+  salesRoot.classList.toggle("sales-locked", !uid);
+  salesRoot.querySelector("[data-sales-login]").hidden=!!uid;
+  for(const dialog of document.querySelectorAll("dialog.sales-conflict")) dialog.close();
+  bonusTrial.setOwner(uid);
+  salesTransfer.setOwner(uid);
+  salesCloud.setOwner(user, firebaseApi, db, auth);
+}
+setSalesOwner(null);
 restoreOrder(".summary-grid", ".summary-card", "summaryCardOrder", (item) => item.dataset.cardId);
 enableDragSort(".sidebar-nav", ".nav-item", ".drag-handle", "sidebarNavOrder", getNavKey);
 enableDragSort(".summary-grid", ".summary-card", ".card-drag-handle", "summaryCardOrder", (item) => item.dataset.cardId);
@@ -1476,6 +1506,7 @@ async function handleAuthState(user) {
   isReadOnlyUser = false;
 
   if (!user) {
+    setSalesOwner(null);
     setPayrollCloudContext(null);
     authStatus.textContent = "尚未登入";
     sidebarStatusTitle.textContent = "前端預覽模式";
@@ -1489,6 +1520,7 @@ async function handleAuthState(user) {
 
   const allowed = allowedEmails.includes(user.email);
   isReadOnlyUser = allowed && isReadonlyEmail(user.email);
+  setSalesOwner(allowed && !isReadOnlyUser && user.emailVerified ? user : null);
   authStatus.textContent = allowed ? user.email : `${user.email} 未授權`;
   sidebarStatusTitle.textContent = allowed ? "雲端同步模式" : "登入未授權";
   sidebarStatusDetail.textContent = allowed

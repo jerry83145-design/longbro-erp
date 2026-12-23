@@ -30,6 +30,16 @@ export function parseSalesSheet(sheet, XLSX) {
   });
   return orders;
 }
+export async function readSalesFile(file,XLSX){
+  if(!XLSX)throw Error('Excel 元件尚未載入，請重新整理。');
+  const wb=XLSX.read(await file.arrayBuffer(),{type:'array'});
+  const sheet=wb.SheetNames.find(n=>{
+    const h=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1})[0]||[];
+    return h.includes('訂單編號')&&h.includes('付款狀態');
+  });
+  if(!sheet)throw Error('找不到訂單工作表。');
+  return {name:file.name,sheet,orders:parseSalesSheet(wb.Sheets[sheet],XLSX)};
+}
 export const isCancelled = o => ['已取消','取消'].includes(o.status);
 export const needsSalesReview = o => o.payment==='未付款'||o.original===0;
 export function allocatedAmount(o,i){
@@ -60,12 +70,151 @@ export function salesTotals(orders){
 function skuSummary(stats){
   return `<table class="sales-sku-table"><thead><tr><th>品名</th><th>貨號</th><th>金額</th><th>待補填列數</th></tr></thead><tbody>${stats.skus.map(s=>`<tr><td>${s.names.map(esc).join('<br>')||'未提供品名'}</td><td>${esc(s.sku)}</td><td>${s.amount.toLocaleString('zh-TW',{minimumFractionDigits:0,maximumFractionDigits:0})}</td><td>${s.pending}</td></tr>`).join('')}</tbody></table>`;
 }
-export function initSalesCalculation() {
+// Match a whole order. Multiple rows for one SKU may be different teams or quantities.
+function orderFacts(o) {
+  const lines = o.items.map(i => [String(i.sku??'').trim(), i.name??'', i.spec??'', i.price, i.quantity]);
+  // Reordering rows alone does not change the contents of the download.
+  return [o.status, o.payment, o.original, lines.map(v => JSON.stringify(v)).sort()];
+}
+export function diffReasons(old, incoming) {
+  const fields = ['訂單狀態','付款狀態','訂單金額','商品明細'];
+  const previous = orderFacts(old), next = orderFacts(incoming);
+  return fields.filter((_,i) => JSON.stringify(previous[i]) !== JSON.stringify(next[i]));
+}
+export function reviewSalesOrders(orders, batches, exceptId) {
+  const history = new Map();
+  for(const b of batches) {
+    if (!b.savedAt || (exceptId != null && b.id === exceptId)) continue;
+    for(const o of b.savedOrders ?? b.orders) {
+      const key = String(o.id).trim();
+      if (!history.has(key)) history.set(key, []);
+      history.get(key).push({b,o});
+    }
+  }
+  const fresh = [], repeated = [], changed = [];
+  for(const o of orders) {
+    const id = String(o.id).trim();
+    const matches = history.get(id);
+    if (!matches) { fresh.push(o); continue; }
+    const reasons = new Set();
+    const refs = matches.map(({b,o:old}) => {
+      diffReasons(old,o).forEach(f=>reasons.add(f));
+      return {batchId:b.id,name:b.name,row:old.row,amount:old.original,status:old.status,payment:old.payment,
+        adjusted:old.items.some(i=>i.override!=null && i.override!=='')};
+    });
+    if(matches.length>1)reasons.add('有多筆舊紀錄');
+    const entry = {id, row:o.row, amount:o.original, status:o.status, payment:o.payment,
+      skus:[...new Set(o.items.map(i=>i.sku))], reasons:[...reasons], refs};
+    (reasons.size ? changed : repeated).push(entry);
+  }
+  return {fresh,repeated,changed};
+}
+export function salesReviewDetails(entry) {
+  const line = (name,row,status,payment,amount) =>
+    esc(name)+'（第 '+esc(row??'？')+' 列）　'+esc(status)+'／'+esc(payment)+'　'+esc(Number(amount).toLocaleString('zh-TW'));
+  const old = entry.refs.map(ref => '<div>'+line(ref.name,ref.row,ref.status,ref.payment,ref.amount)+
+    (ref.adjusted ? '　已手動補填' : '')+'</div>').join('');
+  return '<article class="order-diff"><b>'+esc(entry.id)+'</b>　'+esc(entry.skus.join('、'))+
+    '<strong>'+esc(entry.reasons.join('、') || '內容相同')+'</strong><div>'+
+    line('本次',entry.row,entry.status,entry.payment,entry.amount)+'</div>'+old+'</article>';
+}
+function checkImport(review, fileName) {
+  const {fresh,repeated,changed}=review;
+  if(!repeated.length&&!changed.length) return Promise.resolve(true);
+  const dialog=document.createElement('dialog');
+  dialog.className='order-check';
+  dialog.setAttribute('aria-labelledby','order-check-title');
+  const group=(label,rows,open)=>rows.length
+    ? '<details '+(open?'open':'')+'><summary>'+label+'（'+rows.length+'）</summary>'+rows.map(salesReviewDetails).join('')+'</details>' : '';
+  const canImport=fresh.length || changed.length;
+  const action=fresh.length?'帶入 '+fresh.length+' 筆新單'+(changed.length?'，保留待確認清單':''):'只保留待確認清單';
+  dialog.innerHTML='<form method="dialog"><header><small>銷售計算　／　匯入核對</small><h2 id="order-check-title">這份檔案有算過的訂單</h2><p>'+esc(fileName)+'</p></header>'+
+    '<div class="order-counts">'+[['新增',fresh],['重複',repeated],['待確認',changed]].map(([label,items])=>'<div>'+label+'<b>'+items.length+'</b></div>').join('')+'</div>'+
+    '<p>依訂單編號比對已儲存的紀錄。只帶入新訂單，舊單和手動補填金額維持原樣。</p>'+
+    (changed.length?'<p class="sales-warning">狀態、金額或商品有變動的訂單另列待確認。請核對原始檔後再計獎。</p>':'')+
+    group('待確認',changed,true)+group('內容相同',repeated,false)+
+    '<footer><button type="submit" class="secondary-button" value="cancel" autofocus>'+(canImport?'取消匯入':'全部重複，關閉')+'</button>'+
+    (canImport?'<button type="submit" value="new" data-confirm-fresh>'+action+'</button>':'')+'</footer></form>';
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>{const approved=dialog.returnValue==='new';dialog.remove();resolve(approved);},{once:true});
+    document.body.append(dialog);dialog.showModal();
+  });
+}
+function importNote(batch) {
+  const review=batch?.review;
+  if(!review) return '';
+  return '<details class="order-note"><summary>匯入核對　已略過 '+review.repeated.length+' 筆重複，待確認 '+review.changed.length+
+    ' 筆（未計入此檔）</summary>'+review.changed.map(salesReviewDetails).join('')+
+    (review.repeated.length ? '<p>已略過的訂單編號　'+review.repeated.map(row=>esc(row.id)).join('、')+'</p>' : '')+'</details>';
+}
+export const splitGroupCodes=value=>[...new Set(String(value||'').split(/[、,，;；\n]+/).map(s=>s.trim()).filter(Boolean))];
+const validDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+function groupCodes(batch){
+  const codes=new Set();
+  for(const o of batch.savedOrders)if(!isCancelled(o))for(const i of o.items){
+    const sku=String(i.sku??'').trim();
+    if(sku&&sku!=='未提供貨號')codes.add(sku);
+  }
+  return [...codes];
+}
+function postingRow(entry={}){
+  return `<div class="sales-posting-row">
+    <label>實際入帳日<input type="date" data-posting-day value="${esc(entry.date)}"></label>
+    <label>當日入帳團號<input data-posting-codes autocomplete="off" placeholder="可填多個，用逗號分開" value="${esc((entry.codes||[]).join('、'))}"></label>
+    <button type="button" data-posting-remove class="secondary-button" aria-label="移除此行標記">移除</button>
+  </div>`;
+}
+function postingEditor(batch,draft){
+  const rows=draft??batch.postings??[];
+  const codes=groupCodes(batch);
+  return `<div class="sales-postings" data-posting-id="${esc(batch.id)}">
+    <details ${!rows.length||draft?'open':''} data-posting-editor>
+    <summary>${batch.postings?.length?batch.postings.map(r=>`<span>${esc(r.date)}　${esc(r.codes.join('、'))}</span>`).join('')+'<small>編輯入帳標記</small>':'標記實際入帳'}</summary>
+    <div data-posting-list>${rows.length?rows.map(postingRow).join(''):postingRow()}</div>
+    <div class="sales-posting-tools">
+      <details><summary>從 ${codes.length} 個貨號選取</summary><div class="posting-picks">
+        ${codes.map(s=>`<button type="button" class="secondary-button" data-pick-code="${esc(s)}">${esc(s)}</button>`).join('')||'本份無可選貨號，可直接填寫。'}
+      </div></details>
+      <button type="button" class="secondary-button" data-posting-add>＋ 另一天</button>
+      <button type="button" data-posting-save>儲存入帳標記</button>
+    </div>
+    </details>
+    <small role="status" data-posting-message></small>
+  </div>`;
+}
+function readPostings(box){
+  return [...box.querySelectorAll('.sales-posting-row')].map(row=>({
+    date:row.querySelector('[data-posting-day]').value,
+    codes:splitGroupCodes(row.querySelector('[data-posting-codes]').value)
+  }));
+}
+function postingNotice(box,batch,lead){
+  const rows=readPostings(box), known=new Set(groupCodes(batch));
+  const unmatched=[...new Set(rows.flatMap(r=>r.codes).filter(s=>!known.has(s)))];
+  const message=box.querySelector('[data-posting-message]');
+  message.textContent=[lead,unmatched.length?'本份查無 '+unmatched.join('、')+'，請核對。未自動改貨號。':''].filter(Boolean).join('　');
+  message.classList.toggle('sales-warning',!!unmatched.length);
+  const index=Number(box.dataset.activeRow)||0;
+  for(const button of box.querySelectorAll('[data-pick-code]')){
+    button.setAttribute('aria-pressed',String(rows[index]?.codes.includes(button.dataset.pickCode)??false));
+  }
+}
+
+function readBatches(raw){
+  const records=JSON.parse(raw??'[]');
+  if(!Array.isArray(records))throw Error('銷售紀錄格式錯誤');
+  for(const batch of records){
+    if(batch.savedAt&&!batch.savedOrders)batch.savedOrders=structuredClone(batch.orders);
+  }
+  return records;
+}
+
+export function initSalesCalculation({onBatchesChange,onChange}={}) {
   const root=document.querySelector('#salesView'); if(!root)return;
   let batches=[]; let active='';
   const status=root.querySelector('[data-sales-status]');
-  try {batches=JSON.parse(localStorage.getItem(STORE)||'[]');if(!Array.isArray(batches))throw Error();active=batches.at(-1)?.id||'';}catch{status.textContent='保存紀錄無法讀取，請勿清除瀏覽器資料。';}
-  for(const batch of batches)if(batch.savedAt&&!batch.savedOrders)batch.savedOrders=structuredClone(batch.orders);
+  let lastStored;
+  try {lastStored=localStorage.getItem(STORE);batches=readBatches(lastStored);active=batches.at(-1)?.id||'';}catch{status.textContent='保存紀錄無法讀取，請勿清除瀏覽器資料。';return;}
   let editorOpen=Boolean(active), viewedId='';
   const detail=root.querySelector('[data-sales-record-detail]');
   detail.id='sales-record-detail';
@@ -79,7 +228,82 @@ export function initSalesCalculation() {
   }
   function closeDetail(){viewedId='';detail.hidden=true;syncDetailButtons();}
   const current=()=>batches.find(b=>b.id===active);
-  const save=()=>{try{localStorage.setItem(STORE,JSON.stringify(batches));status.textContent='已自動保存於此瀏覽器。';return true;}catch{status.textContent='保存失敗，請立即匯出備份，避免關閉後遺失。';return false;}};
+  const save=()=>{
+    try {
+      if(localStorage.getItem(STORE)!==lastStored){
+        status.textContent='其他分頁已更改銷售紀錄。請先備份目前內容，再重新整理核對。';return false;
+      }
+      const value=JSON.stringify(batches);
+      localStorage.setItem(STORE,value);
+      lastStored=value;
+      status.textContent='已自動保存草稿。';
+      onChange?.();return true;
+    }catch{status.textContent='保存失敗，請立即匯出備份，避免關閉後遺失。';return false;}
+  };
+  const postingDrafts=new Map();
+  const recordList=root.querySelector('[data-sales-records]');
+  function postingChanged(box,batch){
+    postingDrafts.set(batch.id,readPostings(box));
+    postingNotice(box,batch,'尚未儲存');
+  }
+  recordList.addEventListener('focusin',event=>{
+    const row=event.target.closest('.sales-posting-row');
+    if(!row)return;
+    const box=row.closest('[data-posting-id]');
+    box.dataset.activeRow=[...box.querySelectorAll('.sales-posting-row')].indexOf(row);
+    const selected=row.querySelector('[data-posting-codes]');
+    for(const b of box.querySelectorAll('[data-pick-code]')){
+      b.setAttribute('aria-pressed',String(splitGroupCodes(selected.value).includes(b.dataset.pickCode)));
+    }
+  });
+  recordList.addEventListener('input',event=>{
+    const box=event.target.closest('[data-posting-id]');if(!box)return;
+    const b=batches.find(b=>b.id===box.dataset.postingId);
+    if(b)postingChanged(box,b);
+  });
+  recordList.addEventListener('click',event=>{
+    const button=event.target.closest('button'),box=button?.closest('[data-posting-id]');
+    if(!box||window.longbroReadOnlyMode)return;
+    const batch=batches.find(b=>b.id===box.dataset.postingId);
+    if(!batch)return;
+    const list=box.querySelector('[data-posting-list]');
+    const data=button.dataset;
+    if(data.postingAdd!=null){
+      list.insertAdjacentHTML('beforeend',postingRow());
+      list.lastElementChild.querySelector('input').focus();
+    }else if(data.postingRemove!=null){
+      const target=button.closest('.sales-posting-row');
+      if([...target.querySelectorAll('input')].some(f=>f.value)&&!window.confirm('移除這行入帳標記？儲存後才生效，原訂單不變。'))return;
+      target.remove();
+      if(!list.children.length)list.innerHTML=postingRow();
+      box.dataset.activeRow=0;
+    }else if(data.pickCode!=null){
+      const row=list.children[Number(box.dataset.activeRow)||0]||list.firstElementChild;
+      const field=row.querySelector('[data-posting-codes]'),codes=new Set(splitGroupCodes(field.value));
+      if(codes.has(data.pickCode))codes.delete(data.pickCode);else codes.add(data.pickCode);
+      field.value=[...codes].join('、');
+    }else if(data.postingSave!=null){
+      const entries=readPostings(box).filter(r=>r.date||r.codes.length);
+      if(entries.some(r=>!validDate(r.date)||!r.codes.length)){
+        postingNotice(box,batch,'每行都要填入帳日和團號。');return;
+      }
+      if(new Set(entries.map(r=>r.date)).size!==entries.length){
+        postingNotice(box,batch,'同一天請把團號填在同一行。');return;
+      }
+      const previous=batch.postings;
+      batch.postings=entries;
+      if(!save()){
+        batch.postings=previous;postingNotice(box,batch,status.textContent);return;
+      }
+      postingDrafts.delete(batch.id);
+      box.insertAdjacentHTML('afterend',postingEditor(batch));
+      postingNotice(box.nextElementSibling,batch,'已儲存入帳標記，未新增收入。');
+      box.remove();
+      onBatchesChange?.(batches);
+      return;
+    }else return;
+    postingChanged(box,batch);
+  });
   const filtered=()=>current()?.orders.filter(o=>!isCancelled(o))||[];
   function render(){
     root.querySelector('[data-sales-editor]').hidden=!editorOpen||!current();
@@ -90,6 +314,7 @@ export function initSalesCalculation() {
     const differences=rows.filter(o=>o.payment==='已付款'&&o.items.every(i=>typeof i.price==='number')&&Math.abs(o.items.reduce((n,i)=>n+i.price*i.quantity,0)-o.original)>0.005);
     const expanded=root.querySelector('[data-sales-skus]')?.open||false;
     root.querySelector('[data-sales-summary]').innerHTML=`<div class="sales-total"><span>該表商品合計${stats.pending?'（待補填未計入）':''}</span><strong>${total.toLocaleString('zh-TW')}</strong></div><p>保留訂單 ${rows.length} 筆　已取消 ${cancelled} 筆　未付款 ${rows.filter(o=>o.payment==='未付款').length} 筆　待補填商品 ${stats.pending} 列</p>${legacy?'<p class="sales-warning">舊版紀錄缺少商品價格與顧客資料，請重新匯入原始 Excel。舊版訂單修正金額保留在備註提示，需按商品列重新分配。</p>':''}<details data-sales-skus ${expanded?'open':''}><summary>展開各貨號金額（${stats.skus.length} 種）</summary>${skuSummary(stats)}</details><p>已付款商品原價加總與官網訂單金額不同：${differences.length} 筆${differences.length?'（請核對下方差額）':''}</p>`;
+    if(current()?.review) root.querySelector('[data-sales-summary]').insertAdjacentHTML('afterbegin',importNote(current()));
     const unpaidOnly=root.querySelector('[data-sales-unpaid]').checked;
     root.querySelector('[data-sales-items]').innerHTML=rows.filter(o=>!unpaidOnly||needsSalesReview(o)).flatMap(o=>o.items.map(i=>{
       const amount=itemAmount(o,i),diff=o.items.every(i=>typeof i.price==='number')?o.items.reduce((n,i)=>n+i.price*i.quantity,0)-o.original:null;
@@ -116,20 +341,37 @@ export function initSalesCalculation() {
       const s=salesTotals(b.savedOrders);
       return `<article class="sales-item-card"><header><strong>${esc(b.name)}</strong><span>${esc(new Date(b.savedAt).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}))}</span></header><p>已儲存合計：<strong>${s.total.toLocaleString('zh-TW')}</strong>　貨號 ${s.skus.length} 種　待補填 ${s.pending} 列${b.modifiedSinceSave?'　另有未儲存修改':''}</p><div class="sales-record-actions"><button type="button" class="secondary-button" data-sales-record-view="${esc(b.id)}">查看明細</button><button type="button" data-sales-record-edit="${esc(b.id)}">修改</button><button type="button" class="secondary-button" data-sales-record-delete="${esc(b.id)}">刪除</button><button type="button" class="secondary-button" data-sales-record-rename="${esc(b.id)}">修改名稱</button></div></article>`;
     }).join('')||'<p>尚無已儲存紀錄。填寫完成後按上方「儲存紀錄」。</p>';
+    for(const button of root.querySelectorAll('[data-sales-record-view]')){
+      const batch=batches.find(b=>b.id===button.dataset.salesRecordView);
+      if(batch?.review) button.parentElement.insertAdjacentHTML('beforebegin',importNote(batch));
+      if(batch){
+        button.parentElement.insertAdjacentHTML('beforebegin',postingEditor(batch,postingDrafts.get(batch.id)));
+        postingNotice(button.parentElement.previousElementSibling,batch,postingDrafts.has(batch.id)?'尚未儲存':'');
+      }
+    }
     const detailButton=[...root.querySelectorAll('[data-sales-record-view]')].find(button=>button.dataset.salesRecordView===viewedId);
     if(detailButton)detailButton.closest('article').after(detail);
     else root.querySelector('.sales-record-panel').append(detail);
     syncDetailButtons();
+    onBatchesChange?.(batches);
   }
   root.querySelector('[data-sales-file]').addEventListener('change',async event=>{
     const file=event.target.files[0];if(!file)return;
     try {
-      if(!window.XLSX)throw Error('Excel 元件尚未載入，請重新整理。');
-      const wb=window.XLSX.read(await file.arrayBuffer(),{type:'array'});
-      const sheetName=wb.SheetNames.find(n=>{const h=window.XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1})[0]||[];return h.includes('訂單編號')&&h.includes('付款狀態');});
-      if(!sheetName)throw Error('找不到訂單工作表。');
-      const orders=parseSalesSheet(wb.Sheets[sheetName],window.XLSX);
-      const id=crypto.randomUUID(); batches.push({id,name:file.name,sheet:sheetName,created:new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}),orders});active=id;editorOpen=true;closeDetail();save();render();
+      const {sheet:sheetName,orders}=await readSalesFile(file,window.XLSX);
+      const review=reviewSalesOrders(orders,batches);
+      if(!await checkImport(review,file.name)){
+        status.textContent='未匯入新資料，原有紀錄不變。';return;
+      }
+      const id=crypto.randomUUID();
+      const batch={id,name:file.name,sheet:sheetName,created:new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}),orders:review.fresh};
+      if(review.repeated.length||review.changed.length) {
+        batch.review={changed:review.changed,repeated:review.repeated.map(({id,row,refs})=>({id,row,prior:refs[0].batchId}))};
+      }
+      batches.push(batch);
+      if(!save()){batches.pop();return;}
+      active=id;editorOpen=true;closeDetail();render();
+      if(batch.review)status.textContent='已帶入 '+batch.orders.length+' 筆新訂單。核對後請按「儲存紀錄」。';
     }catch(error){status.textContent=error.message;}finally{event.target.value='';}
   });
   root.querySelector('[data-sales-history]').addEventListener('change',e=>{active=e.target.value;editorOpen=Boolean(active);closeDetail();render();});
@@ -146,6 +388,12 @@ export function initSalesCalculation() {
   });
   root.querySelector('[data-sales-save]').addEventListener('click',()=>{
     const batch=current();if(!batch)return;
+    if(!batch.savedAt){
+      const comparison=reviewSalesOrders(batch.orders,batches,batch.id);
+      if(comparison.repeated.length||comparison.changed.length){
+        status.textContent='這份草稿有訂單已在其他紀錄儲存。請重新匯入原檔比對，原草稿會保留。';return;
+      }
+    }
     const previous={savedAt:batch.savedAt,modifiedSinceSave:batch.modifiedSinceSave,savedOrders:batch.savedOrders};
     batch.savedAt=new Date().toISOString();batch.modifiedSinceSave=false;batch.savedOrders=structuredClone(batch.orders);
     if(!save()){Object.assign(batch,previous);render();return;}
@@ -173,6 +421,7 @@ export function initSalesCalculation() {
       batches=batches.filter(b=>b.id!==id);
       if(active===id)active=batches.at(-1)?.id||'';
       if(!save()){batches=previous;active=previousActive;render();return;}
+      postingDrafts.delete(id);
       closeDetail();render();
       status.textContent='紀錄已刪除。';return;
     }
@@ -205,10 +454,26 @@ export function initSalesCalculation() {
       const add=(name,data)=>{const s=X.utils.aoa_to_sheet(data);s['!cols']=data[0].map(()=>({wch:24}));for(const cell of Object.values(s))if(cell?.t==='n')cell.z='#,##0;[Red](#,##0);-';X.utils.book_append_sheet(wb,s,name);};
       add('統計摘要',[['項目','內容'],['紀錄名稱',current().name],['商品計算合計',stats.total],['待補填商品列',stats.pending],['保留訂單數',rows.length],['剔除已取消',current().orders.length-rows.length],['來源檔案',current().sourceName||current().name],['來源工作表',current().sheet],['金額規則','商品列修正優先；已付款按價格×數量比例分攤官網總額；未付款或官網零元待補填']]);
       add('貨號統計',[['品名','貨號','商品合計','待補填列數'],...stats.skus.map(s=>[s.names.join('；'),s.sku,s.amount,s.pending])]);
+      if(current().postings?.length){
+        const known=new Set(groupCodes(current()));
+        add('入帳標記',[['實際入帳日','團號','貨號核對','來源檔案','來源工作表'],...current().postings.flatMap(r=>r.codes.map(code=>[r.date,code,known.has(code)?'本份有此貨號':'待核對',current().sourceName||current().name,current().sheet]))]);
+      }
       add('訂單明細',[['訂單編號','付款狀態','官網訂單總金額','商品計算合計','待補填列數','商品原價與官網金額差額','舊版訂單修正金額（未分配）'],...rows.map(o=>[o.id,o.payment,o.original,effectiveAmount(o),o.items.filter(i=>itemAmount(o,i)===null).length,o.items.every(i=>typeof i.price==='number')?o.items.reduce((n,i)=>n+i.price*i.quantity,0)-o.original:'待重新匯入',o.override])]);
       add('待補填明細',[head,...rows.filter(needsSalesReview).flatMap(o=>o.items.map(i=>detail(o,i)))]);
       add('商品明細',[head,...rows.flatMap(o=>o.items.map(i=>detail(o,i)))]);
       X.writeFile(wb,`銷售計算_${Date.now()}.xlsx`);status.textContent='已匯出，未新增收入紀錄。';
     }catch(error){status.textContent='匯出失敗：'+error.message;}
   });render();
+  return {
+    hasPostingDrafts:()=>postingDrafts.size>0,
+    hasConcurrentEdit:()=>lastStored!==localStorage.getItem(STORE),
+    reloadSaved(){
+      const next=localStorage.getItem(STORE);
+      const records=readBatches(next);
+      lastStored=next;batches=records;postingDrafts.clear();
+      active=batches.at(-1)?.id||'';editorOpen=false;closeDetail();
+      status.textContent='已重新載入本機銷售紀錄。';
+      render();
+    }
+  };
 }
