@@ -105,3 +105,13 @@ test("legacy links cannot collectively reprice more units than the lot holds", (
   assert.deepEqual(result.differences.map(row => row.saleId), ["first", "second"]);
   assert.ok(result.differences.every(row => row.reason && row.amount === null));
 });
+
+test("a missing case dispatch does not turn a possible box count into cases", () => {
+  const old = { ...link("a", 2, 90), type: "sealedCase", inventoryRecordId: "missing" };
+  const rows = [sale("s", old, { ...old, inventoryRecordId: "missing2", splitSoldUnits: 2, splitTotalUnits: 12 }),
+    { id: "p", type: "expense", date: "2026-03-09", counterparty: "Vendor" }];
+  const result = reconcileSalesCosts(rows, [{ ...lot("a", 1, 600), type: "sealedCase", linkedLedgerId: "p" }]);
+  assert.deepEqual(result.differences.map(row => row.type), [null, "box"]);
+  assert.equal(result.differences[0].purchaseDate, "2026-03-01");
+  assert.equal(result.records[0].productCost, 180);
+});

@@ -93,6 +93,7 @@ async function run() {
     await page.selectOption("#costReviewScope","all");
     assert.equal(await rows.count(), 3);
     assert.match(await review.innerText(), /待確認 1 筆/);
+    assert.match(await review.innerText(), /單位待確認/);
     await page.fill("#costReviewSearch","test case");
     assert.equal(await rows.count(), 1);
     await page.fill("#costReviewSearch","");

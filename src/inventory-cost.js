@@ -143,11 +143,15 @@ export function reconcileSalesCosts(ledger, inventory) {
       productCost += price;
       if (reason || original === null || !close(price, original)) {
         const purchase = purchases.get(lot?.originLedgerId || lot?.linkedLedgerId);
+        const soldAsBoxes = split || positive(link.splitSoldUnits);
+        const type = soldAsBoxes ? "box" : link.type || lot?.type;
+        // A missing dispatch for a case may represent either whole cases or loose boxes.
+        const unknownUnit = !type || (reason && type === "sealedCase" && !soldAsBoxes);
         differences.push({
           date: sale.date, item: sale.item, saleId: sale.id, name: lot?.name || link.name,
-          sourceId: lot?.id || link.sourceInventoryId, purchaseDate: purchase?.date || lot?.date,
+          sourceId: lot?.id || link.sourceInventoryId, purchaseDate: lot?.action === "out" ? null : lot?.date,
           supplier: purchase?.counterparty || lot?.source, quantity: quantity ?? link.quantity,
-          type: split ? "box" : link.type, original, amount, delta: reason ? null : price - (original ?? 0), reason,
+          type: unknownUnit ? null : type, original, amount, delta: reason ? null : price - (original ?? 0), reason,
         });
       }
       if (reason) return { ...link, totalCost: price };

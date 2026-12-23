@@ -8,7 +8,7 @@ import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
 import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261223-clear-inputs";
 import { planCaseSplit, buildCaseSplitRecords } from "./inventory-case-split.js?v=20261223-case-split";
-import { inventoryAtCurrentCost, reconcileSalesCosts } from "./inventory-cost.js?v=20261224-costs";
+import { inventoryAtCurrentCost, reconcileSalesCosts } from "./inventory-cost.js?v=20261224-costs2";
 
 const defaultOptionsByType = {
   expense: {
@@ -4275,12 +4275,12 @@ function mountCostReview(panel, costs, periodRows) {
     list.innerHTML = rows.length ? `
       <table aria-label="銷貨成本差異（新台幣）">
         <thead><tr><th>銷售日</th><th>品名／銷售摘要</th><th>入庫日／來源</th>
-          <th>售出</th><th>原配對成本</th><th>重算成本</th><th>差額／待確認原因</th></tr></thead>
+          <th>配對數量</th><th>原配對成本</th><th>重算成本</th><th>差額／待確認原因</th></tr></thead>
         <tbody>${rows.map(row => `
           <tr><td>${escapeHtml(row.date || "")}</td>
             <td>${escapeHtml(row.name || "未填品名")}<small>${escapeHtml(row.item || "")}</small></td>
             <td data-label="入庫">${escapeHtml(row.purchaseDate || "")}<small>${escapeHtml(row.supplier || "未填來源")}</small></td>
-            <td data-label="售出">${row.quantity == null ? "-" : formatInventorySplitNumber(row.quantity)} ${inventoryUnitLabels[row.type] || "件"}</td>
+            <td data-label="配對數量">${row.quantity == null ? "-" : formatInventorySplitNumber(row.quantity)} ${inventoryUnitLabels[row.type] || "單位待確認"}</td>
             <td data-label="原配對成本">${row.original == null ? "-" : formatNumber(row.original)}</td>
             <td data-label="重算成本">${row.reason ? "-" : formatNumber(row.amount)}</td>
             <td data-label="${row.reason ? "待確認" : "差額"}">${row.reason ? escapeHtml(row.reason) : signed(row.delta)}</td></tr>`).join("")}
@@ -11659,9 +11659,9 @@ function buildCostReviewSheet() {
   const { start, end, costDifferences } = lastReportSummary;
   return [
     ["銷貨成本核對", `${start} 至 ${end}`, "TWD"],
-    ["銷售日", "銷售摘要", "品名", "入庫日", "來源", "售出數量", "單位", "原配對成本", "重算成本", "差額", "狀態", "銷售編號", "入庫編號"],
+    ["銷售日", "銷售摘要", "品名", "入庫日", "來源", "配對數量", "單位", "原配對成本", "重算成本", "差額", "狀態", "銷售編號", "入庫編號"],
     ...costDifferences.map(row => [
-      row.date, row.item, row.name, row.purchaseDate, row.supplier, row.quantity, inventoryUnitLabels[row.type] || "件",
+      row.date, row.item, row.name, row.purchaseDate, row.supplier, row.quantity, inventoryUnitLabels[row.type] || "單位待確認",
       row.original, row.amount, row.delta, row.reason ? `待確認：${row.reason}（保留原成本）` : "已重算", row.saleId, row.sourceId,
     ]),
   ];
