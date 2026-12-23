@@ -83,6 +83,33 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Sales and bonus snapshots belong only to the verified ERP owner.
+    match /salesSync/{uid} {
+      function sameManager() {
+        return ownerUser() && request.auth.uid == uid && request.auth.token.email_verified == true;
+      }
+      allow get: if sameManager();
+      allow create, update: if sameManager()
+        && request.resource.data.keys().hasOnly(['version', 'count', 'encoding', 'updatedAt'])
+        && request.resource.data.version is string
+        && request.resource.data.version.size() == 36
+        && request.resource.data.count is int
+        && request.resource.data.count >= 1 && request.resource.data.count <= 12
+        && request.resource.data.encoding in ['json', 'gzip']
+        && request.resource.data.updatedAt == request.time;
+      allow list, delete: if false;
+
+      match /parts/{part} {
+        allow get: if sameManager();
+        allow create, update: if sameManager() && part.matches('^([0-9]|1[01])$')
+          && request.resource.data.keys().hasOnly(['version','payload'])
+          && request.resource.data.payload is bytes
+          && request.resource.data.payload.size() <= 700000
+          && request.resource.data.version == getAfter(/databases/$(database)/documents/salesSync/$(uid)).data.version;
+        allow list, delete: if false;
+      }
+    }
+
     match /systemSettings/{settingId} {
       allow read: if allowedReader();
       allow create, update: if ownerUser();

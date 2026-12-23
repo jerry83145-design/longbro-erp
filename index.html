@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>隆博ERP</title>
     <link rel="stylesheet" href="./styles.css?v=20261223-case-split" />
+    <link rel="stylesheet" href="./sales-bonus.css?v=20261223-cloud" />
   </head>
   <body>
     <div class="dashboard-shell">
@@ -168,10 +169,22 @@
         </section>
 
         <section id="salesView" class="view-panel">
+          <p class="ledger-panel" data-sales-login hidden>請使用管理帳號登入，才能查詢及同步銷售與獎金資料。</p>
           <section class="ledger-panel">
             <div class="panel-heading"><h2 data-sales-editor-title>銷售計算控台</h2></div>
+            <section data-sales-transfer hidden>
+              <div class="sales-transfer-actions">
+                <strong>銷售與獎金同步</strong>
+                <button type="button" data-cloud-now>立即同步</button>
+                <button type="button" class="secondary-button" data-cloud-resolve hidden>核對兩個版本</button>
+                <button type="button" class="secondary-button" data-transfer-export>匯出整批備份</button>
+                <label class="sales-transfer-file">匯入備份<input data-transfer-file type="file" accept=".json,application/json"></label>
+              </div>
+              <div role="status" data-cloud-status></div>
+              <small role="status" data-transfer-status></small>
+            </section>
             <p>排除已取消訂單。已付款按商品價格 × 數量的比例分攤官網訂單總額，尾差調整至分攤合計等於訂單總額。未付款或官網零元訂單逐列補填，直接納入該貨號。</p>
-            <p>紀錄保存在此瀏覽器，請定期匯出。幣別依來源資料，未標示時待確認。</p>
+            <p>匯入前請先等同步完成。系統會比對已儲存紀錄，每天核對後請按「儲存紀錄」。幣別依來源資料，未標示時待確認。</p>
             <div class="sales-controls">
               <label>匯入訂單 Excel <input data-sales-file type="file" accept=".xlsx,.xls"></label>
               <label>載入紀錄／草稿 <select data-sales-history></select></label>
@@ -188,8 +201,24 @@
             <div data-sales-items class="sales-item-list"></div>
             </div>
           </section>
+          <details class="ledger-panel sales-record-panel bonus-trial" data-sales-bonus hidden>
+            <summary>貨號獎金試算 <span>管理者草稿</span></summary>
+            <div class="bonus-top">
+              <p>每天照常記實收，整團核對後按上播日計獎。每月毛利超過 50 萬的部分提撥 16%。同單跨日先列待確認。</p>
+              <label>試算月份
+                <select data-bonus-month>
+                  <option value="2026-12">2026 年 12 月</option>
+                  <option value="2027-01">2027 年 1 月</option>
+                  <option value="2027-02">2027 年 2 月</option>
+                </select>
+              </label>
+            </div>
+            <p data-bonus-status role="status">管理者試算草稿，尚未開放員工登入。</p>
+            <div data-bonus-content></div>
+          </details>
           <section class="ledger-panel sales-record-panel">
             <div class="panel-heading"><h2>已儲存紀錄</h2></div>
+            <p>在各份紀錄填實際入帳日和團號，跨日可加行。入帳標記不會另加收入，也不會拆分整份金額。</p>
             <div data-sales-records class="sales-item-list"></div>
             <div data-sales-record-detail hidden></div>
           </section>
@@ -882,6 +911,6 @@
     <div id="toast" class="toast" hidden></div>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script type="module" src="./src/app.js?v=20261223-clear-inputs"></script>
+    <script type="module" src="./src/app.js?v=20261223-cloud"></script>
   </body>
 </html>
