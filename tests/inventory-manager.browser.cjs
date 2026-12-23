@@ -45,6 +45,7 @@ const path=require('node:path'),os=require('node:os');
   await page.evaluate(()=>window.failSave=false);
   await dialog.locator('[data-confirm]').click();
   assert.equal(await page.evaluate(()=>saveCount),1);
+  assert.equal(await dialog.locator('[data-name]').inputValue(),'');
   await dialog.locator('[data-search]').fill('');
   assert.equal(await dialog.locator('[data-select]').count(),1);
   assert.ok((await dialog.locator('[data-summary]').innerText()).includes('1,000'));

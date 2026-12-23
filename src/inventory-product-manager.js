@@ -108,7 +108,13 @@ export function openInventoryProductManager({type,getRows,plan,commit,history,sp
     }
     if(event.target.closest('[data-confirm]')&&preview){
       busy=true;const controls=[...dialog.querySelectorAll('input,select,button')];controls.forEach(el=>el.disabled=true);setStatus('儲存中…');
-      try{await commit(preview);selected.clear();resetPreview();setStatus('變更已儲存。');}
+      try {
+        await commit(preview);
+        selected.clear();
+        dialog.querySelectorAll('footer label:not([hidden]) input').forEach(input => { input.value = ''; });
+        resetPreview();
+        setStatus('變更已儲存。');
+      }
       catch(error){setStatus(`未完成：${error.message}。選取與設定已保留。`);}
       finally{busy=false;controls.forEach(el=>el.disabled=false);render();}
     }
