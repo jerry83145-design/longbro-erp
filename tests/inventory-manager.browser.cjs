@@ -68,7 +68,7 @@ const path=require('node:path'),os=require('node:os');
   const searchBox=await dialog.locator('[data-search]').boundingBox();assert.ok(searchBox.width>200);
   const box=await dialog.boundingBox();assert.ok(box.width<=390&&box.height<=844&&box.x>=0&&box.y>=0);
   await page.keyboard.press('Escape');assert.equal(await dialog.isVisible(),true);
-  await dialog.locator('[data-close]').last().click();
+  await dialog.locator('[data-close]').first().click();
   await page.evaluate(()=>openManager(true));
   await dialog.locator('[data-type]').selectOption('sealedCase');
   assert.equal(await dialog.locator('[data-select]').isDisabled(),true);

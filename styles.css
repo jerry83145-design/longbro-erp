@@ -4525,6 +4525,8 @@ textarea:focus {
    .inventory-manager-search input { width: 100%; }
    .inventory-product-manager footer { max-height: 24vh; overflow: auto; }
    .inventory-product-manager [data-preview] { max-height: 24vh; }
+  .inventory-product-manager.has-preview footer { display: none; }
+  .inventory-product-manager.has-preview [data-preview] { max-height: 50vh; }
  }
  .payroll-employee-editor form { display: flex; flex-direction: column; max-height: 75vh; }
  .payroll-employee-editor .employee-import-scroll { min-height: 0; overflow: auto; }

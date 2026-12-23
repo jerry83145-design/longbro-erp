@@ -2,7 +2,8 @@ import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config
 import { initSalesCalculation } from "./sales-calculation.js?v=20261210-collapse";
 import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
-import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261217-money-integer";
+import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261223-case-split";
+import { planCaseSplit, buildCaseSplitRecords } from "./inventory-case-split.js?v=20261223-case-split";
 
 const defaultOptionsByType = {
   expense: {
@@ -8442,6 +8443,8 @@ async function saveInventoryRecord(record) {
 }
 
 async function updateInventoryRecord(record) {
+  const original = inventoryCache.find(item=>item.id===editingInventoryId);
+  if (original?.conversionId || inventoryCache.some(row=>row.conversionId && row.originInventoryId===editingInventoryId)) throw Error('拆箱轉換及其來源不可單獨修改。');
   const payload = {
     ...record,
     updatedAt: isConfigured ? firebaseApi.serverTimestamp() : new Date(),
@@ -8556,7 +8559,25 @@ async function handleInventoryMatch(record, button) {
 }
 
 async function addInventoryRecord(record) {
+  if (isReadOnlyUser) throw Error('此帳號僅可查閱。');
   if (record.type === 'supply' && record.action !== 'out') throw new Error('包材已停止新增庫存，請直接記錄費用。');
+  if (isConfigured && record.action === 'out' && record.sourceInventoryId) {
+    const snapshot = await firebaseApi.getDocs(readableCollectionQuery('inventoryRecords', null));
+    const latest = snapshot.docs.map(doc=>({id:doc.id,...doc.data()})).filter(row=>!row.deletedAt);
+    const source = latest.find(row=>row.id===record.sourceInventoryId);
+    const lot = getAvailableInventoryLots(latest).find(row=>row.id===record.sourceInventoryId);
+    const used = Number(record.sourceQuantityUsed || record.quantity);
+    if (!lot || !Number.isFinite(used) || used <= 0 || used > lot.remainingQuantity) throw Error('可用庫存已變動或不足，請重新配對。');
+    const id = crypto.randomUUID();
+    await firebaseApi.runTransaction(db, async transaction => {
+      const ref = firebaseApi.doc(db,'inventoryRecords',source.id);
+      const current = await transaction.get(ref);
+      if (!current.exists() || inventoryChangeFingerprint([{id:source.id,...current.data()}]) !== inventoryChangeFingerprint([source])) throw Error('來源庫存同時被其他操作使用，請重新配對。');
+      transaction.update(ref,{stockRevision:Number(source.stockRevision||0)+1});
+      transaction.set(firebaseApi.doc(db,'inventoryRecords',id),{...record,createdAt:firebaseApi.serverTimestamp(),createdBy:currentUser.email,userId:currentUser.uid});
+    });
+    return id;
+  }
   if (isConfigured) {
     const docRef = await firebaseApi.addDoc(firebaseApi.collection(db, "inventoryRecords"), {
       ...record,
@@ -8577,6 +8598,7 @@ async function addInventoryRecord(record) {
 }
 
 function startEditingInventoryRecord(record) {
+  if (record.conversionId || inventoryCache.some(row => row.conversionId && row.originInventoryId === record.id)) return showToast('此筆屬於拆箱轉換或其來源，不能單獨修改，以免破壞數量與成本。');
   editingInventoryId = record.id;
   inventoryDateInput.value = record.date || "";
   inventoryTypeSelect.value = record.type || "box";
@@ -8596,6 +8618,7 @@ function startEditingInventoryRecord(record) {
 }
 
 async function handleDeleteInventoryRecord(record) {
+  if (record.conversionId || inventoryCache.some(row => row.conversionId && row.originInventoryId === record.id)) return showToast('此筆屬於拆箱轉換或其來源，不能單獨刪除。');
   const linkedOutCount = inventoryCache.filter((item) => item.sourceInventoryId === record.id).length;
   const confirmed = window.confirm(
     `確定要刪除這筆庫存紀錄嗎？\n\n品名：${record.name}\n數量：${formatNumber(record.quantity)}\n成本：NT$ ${formatNumber(record.totalCost)}${
@@ -9363,7 +9386,17 @@ function showInventoryTypeDetailDialog(type) {
       plan.recordSnapshot = inventoryChangeFingerprint(inventoryCache);
       return plan;
     },
-    commit: commitInventoryProductChange,
+    splitPlan: (selected, options) => {
+      const target = productIdentity({name:options.name.trim(),type:'box'}, inventoryProductOverrides);
+      if (target.type !== 'box' || target.name !== options.name.trim()) throw Error('此品名已被合併或更正類型，請選擇目前的散盒品名。');
+      const plan = planCaseSplit(getAvailableInventoryLots(), selected, options);
+      plan.before = structuredClone(inventoryProductOverrides);
+      plan.recordSnapshot = inventoryChangeFingerprint(inventoryCache);
+      plan.conversionId = crypto.randomUUID();
+      plan.records = buildCaseSplitRecords(plan, plan.conversionId, () => crypto.randomUUID());
+      return plan;
+    },
+    commit: plan => plan.operation === 'split' ? commitInventoryCaseSplit(plan) : commitInventoryProductChange(plan),
     history: (name, category) => { showInventoryTypeHistoryDialog(name, category); return document.body.lastElementChild; },
   });
 }
@@ -9371,6 +9404,52 @@ function showInventoryTypeDetailDialog(type) {
 function loadInventoryProductOverrides() {
   try { return JSON.parse(localStorage.getItem('inventoryProductOverridesPreview') || '{}'); }
   catch { return {}; }
+}
+
+async function commitInventoryCaseSplit(plan) {
+  if (isReadOnlyUser) throw Error('此帳號僅可查閱。');
+  if (plan.recordSnapshot !== inventoryChangeFingerprint(inventoryCache) || overrideFingerprint(plan.before) !== overrideFingerprint(inventoryProductOverrides)) throw Error('庫存已變動，請重新預覽後確認。');
+  const expected = inventoryCache.map(row=>({...row}));
+  const createdAt = new Date().toISOString();
+  const records = plan.records.map(row=>({...row, createdAt, createdBy:currentUser?.email || 'local-preview', userId:currentUser?.uid || 'local-preview'}));
+  if (records.length > 300) throw Error('來源批次過多，請分次拆箱。');
+  if (isConfigured) {
+    if (!currentUser || !db) throw Error('請先登入並確認連線。');
+    const live = await firebaseApi.getDocs(readableCollectionQuery('inventoryRecords', null));
+    const latest = live.docs.map(doc=>({id:doc.id,...doc.data()})).filter(row=>!row.deletedAt);
+    const auditRef = firebaseApi.doc(db,'systemSettings',`inventorySplit_${plan.conversionId}`);
+    // A confirmed conversion uses stable IDs; retrying never creates a second pair.
+    if ((await firebaseApi.getDoc(auditRef)).exists()) { await loadInventoryRecords(); return; }
+    if (inventoryChangeFingerprint(latest) !== plan.recordSnapshot) throw Error('雲端庫存已有異動，請重新整理後再拆箱。');
+    await firebaseApi.runTransaction(db, async transaction => {
+      const audit = await transaction.get(auditRef);
+      if (audit.exists()) return;
+      const settings = await transaction.get(firebaseApi.doc(db,'systemSettings','inventoryProductOverrides'));
+      if (overrideFingerprint(settings.exists()?settings.data().overrides||{}:{}) !== overrideFingerprint(plan.before)) throw Error('品項分類已變動，請重新整理。');
+      const sources = [];
+      for (const previous of expected.filter(row=>row.action==='out' && (plan.affectedIds.includes(row.sourceInventoryId) || plan.parts.some(part=>part.sourceName===row.name)))) {
+        const snap = await transaction.get(firebaseApi.doc(db,'inventoryRecords',previous.id));
+        if (!snap.exists() || inventoryChangeFingerprint([{id:previous.id,...snap.data()}]) !== inventoryChangeFingerprint([previous])) throw Error('來源出庫紀錄已變動，請重新整理。');
+      }
+      for (const id of plan.affectedIds) {
+        const ref = firebaseApi.doc(db,'inventoryRecords',id);
+        const snap = await transaction.get(ref);
+        const before = expected.find(row=>row.id===id);
+        if (!snap.exists() || inventoryChangeFingerprint([{id,...snap.data()}]) !== inventoryChangeFingerprint([before])) throw Error('來源庫存已變動，請重新整理後確認。');
+        sources.push({ref,row:snap.data()});
+      }
+      for (const {ref,row} of sources) transaction.update(ref,{stockRevision:Number(row.stockRevision||0)+1});
+      for (const row of records) { const {id,...data}=row; transaction.set(firebaseApi.doc(db,'inventoryRecords',id),data); }
+      transaction.set(auditRef,{operation:'caseSplit',conversionId:plan.conversionId,date:plan.date,name:plan.name,cases:plan.cases,boxes:plan.boxes,boxesPerCase:plan.boxesPerCase,totalCost:plan.totalCost,sourceIds:plan.affectedIds,recordIds:records.map(row=>row.id),createdAt,createdBy:currentUser.email});
+    });
+    await loadInventoryRecords();
+  } else {
+    const revised = inventoryCache.map(row=>plan.affectedIds.includes(row.id)?{...row,stockRevision:Number(row.stockRevision||0)+1}:row);
+    const next = [...records,...revised];
+    localStorage.setItem('inventoryRecordsPreview',JSON.stringify(next));
+    inventoryCache = next;
+    renderInventory();renderLedgerInventorySync();
+  }
 }
 
 async function commitInventoryProductChange(plan) {
@@ -9657,8 +9736,8 @@ function renderInventoryHistoryRow(record, unit) {
 
 function showInventoryDetailDialog(record) {
   const unit = inventoryUnitLabels[record.type] || "件";
-  const linkedLedger = recordsCache.find((item) => item.id === record.linkedLedgerId);
-  const sourceInventory = inventoryCache.find((item) => item.id === record.sourceInventoryId);
+  const linkedLedger = recordsCache.find((item) => item.id === (record.linkedLedgerId || record.originLedgerId));
+  const sourceInventory = inventoryCache.find((item) => item.id === (record.sourceInventoryId || record.originInventoryId));
   const detailRows = [
     ["庫存類型", inventoryTypeLabels[record.type] || record.type || "未填"],
     ["品名 / 卡名", record.name || "未填"],
@@ -9669,7 +9748,7 @@ function showInventoryDetailDialog(record) {
     ["總成本", `NT$ ${formatNumber(record.totalCost)}`],
     ["來源", record.source || "未填"],
     ["關聯說明", record.reference || "無關聯來源"],
-    ["來源庫存", sourceInventory ? `${sourceInventory.name}（${formatNumber(sourceInventory.quantity)} ${unit}）` : "無"],
+    ["來源庫存", sourceInventory ? `${sourceInventory.name}（${formatNumber(sourceInventory.quantity)} ${inventoryUnitLabels[sourceInventory.type] || '件'}）` : "無"],
     ["關聯帳務", linkedLedger ? formatLinkedLedgerDetail(linkedLedger) : "無"],
     ["備註", record.note || "無"],
   ];
@@ -10132,7 +10211,7 @@ async function exportFullBackup() {
 const backupFields = {
   ledgerRecords: ["id", "date", "type", "counterparty", "item", "amount", "cashflow", "account", "settlementStatus", "dueDate", "settledDate", "major", "middle", "minor", "invoiceNumber", "invoiceStatus", "hasVoucher", "pendingReason", "deletedAt", "createdBy"],
   bankTransactions: ["id", "date", "account", "description", "counterparty", "deposit", "withdrawal", "amount", "balance", "status", "linkedType", "linkedRecordId", "sourceFile", "deletedAt", "createdBy"],
-  inventoryRecords: ["id", "date", "type", "action", "source", "name", "quantity", "remainingQuantity", "unitCost", "totalCost", "syncOrder", "reference", "linkedLedgerId", "deletedAt", "createdBy"],
+  inventoryRecords: ["id", "date", "type", "action", "source", "name", "quantity", "remainingQuantity", "unitCost", "totalCost", "syncOrder", "reference", "linkedLedgerId", "deletedAt", "createdBy", "sourceInventoryId", "sourceQuantityUsed", "conversionId", "originInventoryId", "originLedgerId", "stockRevision", "note"],
   assetRecords: ["id", "assetNumber", "category", "name", "quantity", "purchaseDate", "amount", "warrantyMonths", "warrantyEndDate", "warrantyStatus", "labelStatus", "note", "source", "sourceLedgerId", "deletedAt", "createdBy"],
   voucherInbox: ["id", "invoiceNumber", "originalInvoiceNumber", "adjustmentNumber", "documentType", "adjustmentKind", "voucherType", "date", "type", "counterparty", "item", "totalAmount", "matchedAmount", "remainingAmount", "status", "source", "sourceWorkbook", "sourceFileName", "sourceRow", "deletedAt", "createdBy"],
   lineDrafts: ["id", "date", "type", "counterparty", "item", "amount", "cashflow", "account", "major", "middle", "minor", "status", "needsReview", "source", "createdBy"],

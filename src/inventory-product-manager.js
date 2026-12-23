@@ -5,7 +5,7 @@ export function productIdentity(row, overrides = {}) {
   return target && productTypes[target.type] ? { name: target.name, type: target.type } : { name: row.name, type: row.type };
 }
 export const overrideFingerprint = map => JSON.stringify(Object.keys(map).sort().map(key => [key, map[key].name, map[key].type]));
-export const inventoryChangeFingerprint = records => JSON.stringify(records.map(row => ['id','name','type','quantity','totalCost','unitCost','action','sourceInventoryId','sourceQuantityUsed','splitTotalUnits','splitSoldUnits','date','deletedAt'].map(key=>row[key]??null)).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
+export const inventoryChangeFingerprint = records => JSON.stringify(records.map(row => ['id','name','type','quantity','totalCost','unitCost','action','sourceInventoryId','sourceQuantityUsed','splitTotalUnits','splitSoldUnits','date','deletedAt','stockRevision','source','reference','note','linkedLedgerId'].map(key=>row[key]??null)).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
 export function planProductChange(records, overrides, selected, operation, name, type) {
   if (!selected.length || selected.some(row => !productTypes[row.type] || row.locked)) throw Error('請勾選可修改的貨品；期初彙總不能合併。');
   if (!['merge','type'].includes(operation)) throw Error('請選擇操作。');
@@ -41,7 +41,7 @@ export function planProductChange(records, overrides, selected, operation, name,
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const number = value => Number(value || 0).toLocaleString('zh-TW',{maximumFractionDigits:4});
 const money = value => Number(value || 0).toLocaleString('zh-TW',{maximumFractionDigits:0});
-export function openInventoryProductManager({type,getRows,plan,commit,history,readOnly=false}) {
+export function openInventoryProductManager({type,getRows,plan,commit,history,splitPlan,readOnly=false}) {
   const dialog = document.createElement('dialog');
   dialog.className='inventory-product-manager';
   const selected=new Set(); let rows=[], preview=null, busy=false;
@@ -52,9 +52,15 @@ export function openInventoryProductManager({type,getRows,plan,commit,history,re
     <footer><span data-selected></span><label>操作<select data-operation><option value="merge">合併品項</option><option value="type">更正類型</option></select></label><label data-name-label>統一品名<input data-name maxlength="200" list="inventory-merge-names"><datalist id="inventory-merge-names"></datalist></label><label data-target-label hidden>改為<select data-target>${Object.entries(productTypes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label><button type="button" data-submit>預覽變動</button><button type="button" data-close class="secondary-button">關閉</button></footer>`;
   document.body.append(dialog);
   const $=selector=>dialog.querySelector(selector);
+  if (splitPlan) {
+    $('[data-operation]').insertAdjacentHTML('beforeend','<option value="split">拆箱轉散盒</option>');
+    $('[data-target-label]').insertAdjacentHTML('afterend',`<label data-split hidden>拆箱數<input data-cases type="number" min="1" step="1" value="1"></label><label data-split hidden>每箱盒數<input data-boxes type="number" min="1" step="1"></label><label data-split hidden>拆箱日期<input data-split-date type="date"></label>`);
+    $('[data-split-date]').value=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    dialog.querySelectorAll('[data-split] input').forEach(input=>input.oninput=()=>resetPreview());
+  }
   $('[data-type]').value=type;
   const setStatus=text=>{$('[data-status]').textContent=text;};
-  function resetPreview(){preview=null;$('[data-preview]').hidden=true;$('[data-preview]').innerHTML='';}
+  function resetPreview(){preview=null;dialog.classList.remove('has-preview');$('[data-preview]').hidden=true;$('[data-preview]').innerHTML='';}
   function render(){
     rows=getRows($('[data-type]').value);
     const query=$('[data-search]').value.trim().toLocaleLowerCase();
@@ -64,9 +70,16 @@ export function openInventoryProductManager({type,getRows,plan,commit,history,re
     $('[data-summary]').textContent=`目前 ${number(rows.reduce((n,r)=>n+r.quantity,0))} ${unit} · 成本 NT$ ${money(rows.reduce((n,r)=>n+r.totalCost,0))} · 待成本確認 ${number(rows.reduce((n,r)=>n+(r.pendingCount||0),0))} 筆 · 顯示 ${visible.length} 項`;
     $('[data-selected]').textContent=`已勾選 ${selected.size} 項`;
     $('[data-submit]').disabled=readOnly||!selected.size;
-    $('datalist').innerHTML=rows.filter(row=>selected.has(productKey(row))).map(row=>`<option value="${esc(row.name)}"></option>`).join('');
+    $('datalist').innerHTML=($('[data-operation]').value==='split'?getRows('box'):rows.filter(row=>selected.has(productKey(row)))).map(row=>`<option value="${esc(row.name)}"></option>`).join('');
   }
-  function syncOperation(){const merge=$('[data-operation]').value==='merge';$('[data-name-label]').hidden=!merge;$('[data-target-label]').hidden=merge;resetPreview();}
+  function syncOperation(){
+    const operation=$('[data-operation]').value;
+    $('[data-name-label]').hidden=operation==='type';
+    $('[data-name-label]').firstChild.textContent=operation==='split'?'轉入散盒品名':'統一品名';
+    $('[data-target-label]').hidden=operation!=='type';
+    dialog.querySelectorAll('[data-split]').forEach(el=>el.hidden=operation!=='split');
+    resetPreview();render();
+  }
   $('[data-search]').oninput=render;
   $('[data-type]').onchange=()=>{selected.clear();resetPreview();render();};
   $('[data-operation]').onchange=syncOperation;
@@ -82,10 +95,15 @@ export function openInventoryProductManager({type,getRows,plan,commit,history,re
     if(event.target.closest('[data-back]')){resetPreview();return;}
     if(event.target.closest('[data-submit]')){
       try {
+        if ($('[data-operation]').value==='split') {
+          preview=splitPlan(rows.filter(row=>selected.has(productKey(row))),{name:$('[data-name]').value,cases:Number($('[data-cases]').value),boxesPerCase:Number($('[data-boxes]').value),date:$('[data-split-date]').value});
+          $('[data-preview]').innerHTML=`<div data-preview-body><h3>確認拆箱轉散盒</h3><p>${esc(preview.date)} · 扣除 ${number(preview.cases)} 箱 → ${esc(preview.name)} 增加 ${number(preview.boxes)} 盒（每箱 ${number(preview.boxesPerCase)} 盒）</p><ul>${preview.parts.map(p=>`<li>${esc(p.sourceName)} · ${esc(p.source)} · 扣 ${number(p.cases)} 箱／入 ${number(p.boxes)} 盒 · 成本 NT$ ${money(p.totalCost)}</li>`).join('')}</ul><p>移轉成本 NT$ ${money(preview.totalCost)}；總成本不變。依入庫日期先進先出，新增成對出入庫紀錄，保留原進貨來源。</p></div><div data-confirm-actions><button type="button" data-confirm>確認拆箱</button><button type="button" data-back class="secondary-button">返回修改</button></div>`;
+          $('[data-preview]').hidden=false;dialog.classList.add('has-preview');setStatus('');return;
+        }
         preview=plan(rows.filter(row=>selected.has(productKey(row))),$('[data-operation]').value,$('[data-name]').value,$('[data-target]').value);
         const destinations=(preview.destinations||[]).map(row=>`<li>目的類型已有 ${esc(row.name)}（${productTypes[row.type]}）：${number(row.quantity)}，成本 NT$ ${money(row.totalCost)}；將一併彙總顯示，原本批次保留。</li>`).join('');
         $('[data-preview]').innerHTML=`<div data-preview-body><h3>確認庫存變動</h3><ul>${preview.changes.map(row=>`<li>${esc(row.before.name)}（${productTypes[row.before.type]}） → ${esc(row.after.name)}（${productTypes[row.after.type]}） · 數量 ${number(row.quantity)} · 成本 NT$ ${money(row.totalCost)}</li>`).join('')}${destinations}</ul><p>影響 ${preview.changes.length} 個品項、${preview.affectedIds.length} 筆來源紀錄的顯示分類。數量與總成本不變，不做拆箱換算；原始資料與歷史配對保留。</p></div><div data-confirm-actions><button type="button" data-confirm>確認變更</button><button type="button" data-back class="secondary-button">返回修改</button></div>`;
-        $('[data-preview]').hidden=false;setStatus('');
+        $('[data-preview]').hidden=false;dialog.classList.add('has-preview');setStatus('');
       }catch(error){resetPreview();setStatus(error.message);}
     }
     if(event.target.closest('[data-confirm]')&&preview){
