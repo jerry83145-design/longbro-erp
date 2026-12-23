@@ -1,7 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const app=fs.readFileSync('src/app.js','utf8');
 const ctx=vm.createContext({console,structuredClone,Date,Intl,crypto:require('node:crypto')});
-for(const file of ['inventory-product-manager.js','inventory-case-split.js']) vm.runInContext(fs.readFileSync('src/'+file,'utf8').replace(/export /g,''),ctx);
+for(const file of ['inventory-product-manager.js','inventory-case-split.js','inventory-cost.js']) vm.runInContext(fs.readFileSync('src/'+file,'utf8').replace(/export /g,''),ctx);
 for(const name of ['getAvailableInventoryLots','getRemainingInventoryCost','commitInventoryCaseSplit','addInventoryRecord']) {
  const start=app.indexOf(`${name.startsWith('commit')||name==='addInventoryRecord'?'async ':''}function ${name}(`);
  let end=app.indexOf('\nfunction ',start+1), asyncEnd=app.indexOf('\nasync function ',start+1);

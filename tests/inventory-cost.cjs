@@ -5,6 +5,7 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../src/app.
 const names = ['buildInventorySummary', 'isInventoryCostMissing', 'getRemainingInventoryCost', 'getAvailableInventoryLots', 'buildInventoryTypeDetails', 'addInventoryTypeDetail'];
 const context = vm.createContext({ inventoryCache: [], inventoryProductOverrides: {}, productIdentity: row => ({name:row.name,type:row.type}), getRecordTimeValue: () => 0,
   getInventoryOpening: () => ({ sealedCaseQty: 0, boxQty: 0, cardQty: 0, supplyQty: 0, totalCost: 0 }) });
+vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../src/inventory-cost.js'), 'utf8').replace(/export /g, ''), context);
 for (const name of names) {
   const start = source.indexOf(`function ${name}(`);
   const end = source.indexOf('\nfunction ', start + 1);

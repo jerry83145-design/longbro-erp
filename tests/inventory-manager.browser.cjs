@@ -11,6 +11,7 @@ const path=require('node:path'),os=require('node:os');
   await page.evaluate(async()=>{
    document.body.replaceChildren();
    const model=await import('/src/inventory-product-manager.js');
+   const {inventoryAtCurrentCost}=await import('/src/inventory-cost.js');
    const text=await(await fetch('/src/app.js')).text();
    const functions=['getAvailableInventoryLots','getRemainingInventoryCost','isInventoryCostMissing','buildInventoryTypeDetails','addInventoryTypeDetail'].map(name=>{
     const start=text.indexOf(`function ${name}(`);return text.slice(start,text.indexOf('\nfunction ',start+1));
@@ -18,7 +19,7 @@ const path=require('node:path'),os=require('node:os');
    window.records=[{id:'a',name:'Topps Hobby',type:'box',action:'in',quantity:6,totalCost:600,unitCost:100,source:'Test Source',date:'2026-12-01'},
     {id:'b',name:'Topps Hobby Box',type:'box',action:'in',quantity:2,totalCost:400,unitCost:200,source:'Test Source',date:'2026-12-02'}];
    window.overrides={};window.saveCount=0;window.failSave=false;
-   const getRows=new Function('productIdentity','inventoryProductOverrides','inventoryCache','getInventoryOpening','getRecordTimeValue',functions+'\nreturn buildInventoryTypeDetails;')(model.productIdentity,overrides,records,()=>({}),()=>0);
+   const getRows=new Function('productIdentity','inventoryProductOverrides','inventoryCache','getInventoryOpening','getRecordTimeValue','inventoryAtCurrentCost',functions+'\nreturn buildInventoryTypeDetails;')(model.productIdentity,overrides,records,()=>({}),()=>0,inventoryAtCurrentCost);
    window.openManager=readOnly=>model.openInventoryProductManager({type:'box',readOnly,getRows,
     plan:(rows,operation,name,type)=>model.planProductChange(records,overrides,rows,operation,name,type),
     commit:async plan=>{if(window.failSave)throw Error('Test failure');Object.assign(overrides,plan.after);window.saveCount++;},

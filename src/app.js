@@ -8,6 +8,7 @@ import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
 import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261223-clear-inputs";
 import { planCaseSplit, buildCaseSplitRecords } from "./inventory-case-split.js?v=20261223-case-split";
+import { inventoryAtCurrentCost, reconcileSalesCosts } from "./inventory-cost.js?v=20261224-costs";
 
 const defaultOptionsByType = {
   expense: {
@@ -389,6 +390,8 @@ const readOnlyAllowedControlIds = new Set([
   "summaryMonthCurrentButton",
   "reportStartInput",
   "reportEndInput",
+  "costReviewScope",
+  "costReviewSearch",
   "generateReportButton",
   "exportReportButton",
   "cashflowStartInput",
@@ -432,6 +435,8 @@ const readOnlyAllowedInputIds = new Set([
   "summaryEndMonthInput",
   "reportStartInput",
   "reportEndInput",
+  "costReviewScope",
+  "costReviewSearch",
   "cashflowStartInput",
   "cashflowEndInput",
   "payrollMonthInput",
@@ -1061,6 +1066,7 @@ inventoryActionSelect.addEventListener("change", renderInventoryOutSelector);
 selectInventoryOutButton?.addEventListener("click", selectInventoryForManualOut);
 inventoryQtyInput.addEventListener("input", syncInventoryTotalCost);
 inventoryUnitCostInput.addEventListener("input", syncInventoryTotalCost);
+inventoryTotalCostInput.addEventListener("input", syncInventoryUnitCost);
 clearInventoryButton.addEventListener("click", clearInventoryForm);
 inventoryForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -4088,7 +4094,7 @@ async function loadRecords() {
   if (!currentUser || !db) return;
 
   const snapshot = await firebaseApi.getDocs(
-    readableCollectionQuery("ledgerRecords", 1000),
+    readableCollectionQuery("ledgerRecords", null),
   );
   recordsCache = snapshot.docs
     .map((doc) => ({ id: doc.id, ...doc.data() }))
@@ -4097,6 +4103,7 @@ async function loadRecords() {
   setReportDatesFromRecords(recordsCache);
   setCashflowDatesFromRecords(recordsCache);
   renderRecords(recordsCache);
+  if (inventoryCache.length) renderInventory();
   updateSummary(recordsCache);
   if (document.querySelector("#reportsView")?.classList.contains("active")) {
     renderCustomReport();
@@ -4134,9 +4141,13 @@ async function renderCustomReport() {
     customReportResult.innerHTML = `<div class="empty-state">報表所需資料載入未完成，請重新整理後再試。</div>`;
     return;
   }
-  const records = recordsCache.filter((record) => record.date >= start && record.date <= end);
   const payrollRows = await loadPayrollRowsForReport(start, end);
   if (renderToken !== customReportRenderToken) return;
+  // Resolve against all lots first: a sale and its purchase often fall in different months.
+  const costs = reconcileSalesCosts(recordsCache, inventoryCache);
+  const inPeriod = row => row.date >= start && row.date <= end;
+  const records = costs.records.filter(inPeriod);
+  const costDifferences = costs.differences.filter(inPeriod);
   const payrollOperatingExpense = sumPayrollNetPay(payrollRows);
   const adjustmentSummary = buildLedgerAdjustmentSummary(records);
   const adjustedRecords = applyLedgerAdjustments(records, adjustmentSummary);
@@ -4186,6 +4197,8 @@ async function renderCustomReport() {
     count: records.length,
     breakdown,
     adjustmentSummary,
+    costDifferences,
+    inventoryMovements: costs.movements,
   };
   exportReportButton.disabled = records.length === 0 && !payrollOperatingExpense;
 
@@ -4221,9 +4234,62 @@ async function renderCustomReport() {
       </article>
     </div>
     <div class="category-breakdown">
+      <details class="category-row report-cost-review"></details>
       ${renderReportCategoryGroups(breakdown)}
     </div>
   `;
+  mountCostReview(customReportResult.querySelector(".report-cost-review"), costs, costDifferences);
+}
+
+function mountCostReview(panel, costs, periodRows) {
+  const signed = value => `${value >= 0.5 ? "+" : ""}${formatNumber(value)}`;
+  const delta = periodRows.reduce((sum, row) => sum + (row.delta ?? 0), 0);
+  const pending = periodRows.filter(row => row.reason).length;
+  panel.innerHTML = `
+    <summary>
+      <strong>銷貨成本核對</strong>
+      <span>本期差額 NT$ ${signed(delta)}</span>
+      <span>待確認 ${pending} 筆</span>
+    </summary>
+    <div class="cost-review-filters">
+      <select id="costReviewScope" aria-label="核對期間">
+        <option value="period">報表期間</option>
+        <option value="all">全部期間</option>
+      </select>
+      <input id="costReviewSearch" type="search" aria-label="搜尋成本差異" placeholder="搜尋品名、來源或銷售摘要">
+      <span>全期已核對 ${formatNumber(costs.checked)} 筆商品配對</span>
+    </div>
+    <p role="status"></p>
+    <div class="cost-review-list"></div>`;
+  const scope = panel.querySelector("select");
+  const search = panel.querySelector("input");
+  const list = panel.querySelector(".cost-review-list");
+  const render = () => {
+    const keyword = search.value.trim().toLowerCase();
+    const rows = (scope.value === "all" ? costs.differences : periodRows).filter(row =>
+      [row.name, row.item, row.supplier, row.date, row.sourceId].join(" ").toLowerCase().includes(keyword));
+    const held = rows.filter(row => row.reason).length;
+    panel.querySelector("[role=status]").textContent = rows.length
+      ? `已重算 ${rows.length - held} 筆，待確認 ${held} 筆。待確認項目沿用原配對成本。`
+      : "沒有符合條件的成本差異或待確認項目。";
+    list.innerHTML = rows.length ? `
+      <table aria-label="銷貨成本差異（新台幣）">
+        <thead><tr><th>銷售日</th><th>品名／銷售摘要</th><th>入庫日／來源</th>
+          <th>售出</th><th>原配對成本</th><th>重算成本</th><th>差額／待確認原因</th></tr></thead>
+        <tbody>${rows.map(row => `
+          <tr><td>${escapeHtml(row.date || "")}</td>
+            <td>${escapeHtml(row.name || "未填品名")}<small>${escapeHtml(row.item || "")}</small></td>
+            <td data-label="入庫">${escapeHtml(row.purchaseDate || "")}<small>${escapeHtml(row.supplier || "未填來源")}</small></td>
+            <td data-label="售出">${row.quantity == null ? "-" : formatInventorySplitNumber(row.quantity)} ${inventoryUnitLabels[row.type] || "件"}</td>
+            <td data-label="原配對成本">${row.original == null ? "-" : formatNumber(row.original)}</td>
+            <td data-label="重算成本">${row.reason ? "-" : formatNumber(row.amount)}</td>
+            <td data-label="${row.reason ? "待確認" : "差額"}">${row.reason ? escapeHtml(row.reason) : signed(row.delta)}</td></tr>`).join("")}
+        </tbody>
+      </table>` : "";
+  };
+  scope.addEventListener("change", render);
+  search.addEventListener("input", render);
+  panel.addEventListener("toggle", () => { if (panel.open) render(); });
 }
 
 function renderCashflow() {
@@ -8186,8 +8252,8 @@ function buildPendingItems() {
   });
 
   inventoryCache.forEach((record) => {
-    if (!Number(record.totalCost || 0)) {
-      items.push(createPendingItem("cost", "庫存待補成本", record.date, record.name, "成本為 0 或尚未輸入", "補上單位成本或總成本，毛利才會準。", "inventory"));
+    if (isInventoryCostMissing(record)) {
+      items.push(createPendingItem("cost", "庫存待補成本", record.date, record.name, "成本尚未輸入", "補上單位成本或總成本，毛利才會準。", "inventory"));
     }
   });
 
@@ -8450,6 +8516,14 @@ function syncInventoryTotalCost() {
   }
 }
 
+function syncInventoryUnitCost() {
+  const quantity = inventoryQtyInput.valueAsNumber;
+  const total = inventoryTotalCostInput.valueAsNumber;
+  if (inventoryActionSelect.value === "in" && quantity > 0 && total >= 0) {
+    inventoryUnitCostInput.value = total / quantity;
+  }
+}
+
 function buildInventoryRecord() {
   const date = inventoryDateInput.value;
   const quantity = Number(inventoryQtyInput.value || 0);
@@ -8665,12 +8739,16 @@ function startEditingInventoryRecord(record) {
   renderInventorySources();
   inventoryActionSelect.value = record.action || "in";
   renderInventoryOutSelector();
+  if (record.source && ![...inventorySourceSelect.options].some(option => option.value === record.source)) {
+    inventorySourceSelect.add(new Option(record.source, record.source));
+  }
   inventorySourceSelect.value = record.source || inventorySourceSelect.value;
   inventorySourceRecordInput.value = record.sourceInventoryId || "";
   inventoryNameInput.value = record.name || "";
   inventoryQtyInput.value = record.quantity || "";
-  inventoryUnitCostInput.value = record.unitCost || "";
-  inventoryTotalCostInput.value = record.totalCost || "";
+  inventoryUnitCostInput.value = record.unitCost ?? "";
+  inventoryTotalCostInput.value = record.totalCost ?? "";
+  syncInventoryUnitCost();
   inventoryReferenceInput.value = record.reference || "";
   inventoryNoteInput.value = record.note || "";
   saveInventoryButton.textContent = "更新庫存";
@@ -9315,7 +9393,8 @@ function renderInventory() {
   }
 
   inventoryList.className = "inventory-list";
-  inventoryList.innerHTML = sortInventoryRecordsByTime(inventoryCache).map(renderInventoryRecord).join("");
+  const { movements } = reconcileSalesCosts(recordsCache, inventoryCache);
+  inventoryList.innerHTML = sortInventoryRecordsByTime(movements).map(renderInventoryRecord).join("");
 }
 
 function buildInventorySummary(records) {
@@ -9356,6 +9435,7 @@ function getInventoryOpening() {
 }
 
 function getAvailableInventoryLots(records = inventoryCache) {
+  records = inventoryAtCurrentCost(records);
   const outboundBySource = new Map();
   const inboundIds = new Set(records.filter((record) => record.action !== "out").map((record) => record.id));
   const unlinkedOutboundByProduct = new Map();
@@ -9717,8 +9797,9 @@ function renderInventoryTypeDetailRow(row, unit) {
 
 function showInventoryTypeHistoryDialog(name, type) {
   const unit = inventoryUnitLabels[type] || "件";
+  const { movements } = reconcileSalesCosts(recordsCache, inventoryCache);
   const rows = sortInventoryRecordsByTime(
-    inventoryCache.filter((record) => {
+    movements.filter((record) => {
       const identity = productIdentity(record, inventoryProductOverrides);
       if (identity.type === type && identity.name === name) return true;
       const sourceInventory = record.sourceInventoryId
@@ -9795,6 +9876,8 @@ function renderInventoryHistoryRow(record, unit) {
 }
 
 function showInventoryDetailDialog(record) {
+  const originalCost = record.totalCost;
+  record = reconcileSalesCosts(recordsCache, inventoryCache).movements.find(row => row.id === record.id) || record;
   const unit = inventoryUnitLabels[record.type] || "件";
   const linkedLedger = recordsCache.find((item) => item.id === (record.linkedLedgerId || record.originLedgerId));
   const sourceInventory = inventoryCache.find((item) => item.id === (record.sourceInventoryId || record.originInventoryId));
@@ -9806,6 +9889,7 @@ function showInventoryDetailDialog(record) {
     ["數量", `${record.action === "out" ? "-" : "+"}${formatNumber(record.quantity)} ${unit}`],
     ["單位成本", `NT$ ${formatNumber(record.unitCost)}`],
     ["總成本", `NT$ ${formatNumber(record.totalCost)}`],
+    ...(Math.abs(originalCost - record.totalCost) > 1e-8 ? [["原紀錄成本", `NT$ ${formatNumber(originalCost)}`]] : []),
     ["來源", record.source || "未填"],
     ["關聯說明", record.reference || "無關聯來源"],
     ["來源庫存", sourceInventory ? `${sourceInventory.name}（${formatNumber(sourceInventory.quantity)} ${inventoryUnitLabels[sourceInventory.type] || '件'}）` : "無"],
@@ -10952,6 +11036,7 @@ async function exportCurrentReport() {
     appendSheet(workbook, "支出明細", buildDecisionExpenseDetailSheet());
     appendSheet(workbook, "薪資成本", buildDecisionPayrollSheet(payrollRows));
     appendSheet(workbook, "庫存與成本", buildInventoryReportSheet());
+    appendSheet(workbook, "銷貨成本核對", buildCostReviewSheet());
     appendSheet(workbook, "固定資產", buildAssetReportSheet());
     appendSheet(workbook, "待確認與風險", buildDecisionRiskSheet());
     appendSheet(workbook, "原始流水帳", buildTransactionDetailSheet());
@@ -11008,7 +11093,7 @@ function buildExecutiveDecisionSummarySheet(payrollRows = []) {
     ["銷售收入", lastReportSummary.salesIncome, "用於毛利分析的銷售收入"],
     ["總支出", lastReportSummary.expense, "區間內全部支出流水帳"],
     ["薪資成本", payrollTotal || getLedgerPayrollExpenseTotal(), payrollTotal ? "依薪資頁雲端或本機資料彙總" : "薪資頁資料未讀到，改用流水帳薪資支出估算"],
-    ["已售商品成本", lastReportSummary.productCost, "依收入配對庫存或匯入成本"],
+    ["已售商品成本", lastReportSummary.productCost, "依原入庫批次最新成本及售出數量重算；待確認配對保留原成本，未配對沿用匯入成本"],
     ["金流／物流／平台成本", lastReportSummary.logisticsCost, "含銀行差額標記為銷貨成本者"],
     ["包材成本", lastReportSummary.packagingCost, "依配對包材或匯入資料"],
     ["期間費用", lastReportSummary.operatingExpense, "營業費用、其他費用、稅捐規費及已發薪薪資；排除已連結庫存或資產金額"],
@@ -11570,6 +11655,18 @@ function buildIncomeStatementSheet() {
   ];
 }
 
+function buildCostReviewSheet() {
+  const { start, end, costDifferences } = lastReportSummary;
+  return [
+    ["銷貨成本核對", `${start} 至 ${end}`, "TWD"],
+    ["銷售日", "銷售摘要", "品名", "入庫日", "來源", "售出數量", "單位", "原配對成本", "重算成本", "差額", "狀態", "銷售編號", "入庫編號"],
+    ...costDifferences.map(row => [
+      row.date, row.item, row.name, row.purchaseDate, row.supplier, row.quantity, inventoryUnitLabels[row.type] || "件",
+      row.original, row.amount, row.delta, row.reason ? `待確認：${row.reason}（保留原成本）` : "已重算", row.saleId, row.sourceId,
+    ]),
+  ];
+}
+
 function buildInventoryReportSheet() {
   const start = lastReportSummary.start;
   const end = lastReportSummary.end;
@@ -11590,7 +11687,7 @@ function buildInventoryReportSheet() {
     [],
     ["庫存明細"],
     ["日期", "類型", "動作", "品名", "數量", "單位", "單位成本", "總成本", "來源", "關聯", "備註"],
-    ...sortInventoryRecordsByTime(inventoryCache)
+    ...sortInventoryRecordsByTime(lastReportSummary.inventoryMovements)
       .filter(inRange)
       .map((record) => [
         record.date,
@@ -11923,11 +12020,19 @@ function buildReportIssues() {
     }
   });
 
+  for (const row of lastReportSummary?.costDifferences || []) {
+    if (!row.reason) continue;
+    issues.push({
+      type: "銷貨成本待確認", date: row.date, party: row.supplier, summary: row.name || row.item,
+      amount: row.original, reason: row.reason, action: "保留原配對成本，請核對銷售與入庫批次。",
+    });
+  }
+
   inventoryCache
-    .filter((record) => inRange(record.date) && !Number(record.totalCost || 0))
+    .filter((record) => inRange(record.date) && isInventoryCostMissing(record))
     .forEach((record) => {
       issues.push({
-        type: "庫存成本為 0",
+        type: "庫存成本未填",
         date: record.date,
         party: record.source,
         summary: record.name,
@@ -12266,7 +12371,7 @@ function addSoldCostToCategoryBreakdown(rows, records, soldCost, bankDirectCost,
   const rawCost = details.reduce((sum, record) => sum + record.amount, 0);
   const adjustedCost = soldCost.productCost + soldCost.logisticsCost + soldCost.packagingCost;
   const reduction = rawCost - adjustedCost;
-  if (reduction) {
+  if (Math.abs(reduction) > 1e-8) {
     details.push({
       type: "soldCost",
       date: endDate,
@@ -12412,6 +12517,7 @@ function renderRecords(records) {
 function renderRecordGroup(title, records, type) {
   const total = sumByType(records, type);
   const count = records.length;
+  const hasStock = type === "income" && getAvailableInventoryLots().length > 0;
 
   return `
     <section class="record-group">
@@ -12424,7 +12530,7 @@ function renderRecordGroup(title, records, type) {
       </div>
       ${
         records.length
-          ? records.map(renderRecordItem).join("")
+          ? records.map(record => renderRecordItem(record, hasStock)).join("")
           : `<div class="record-group-empty">尚無${escapeHtml(title.replace("紀錄", ""))}</div>`
       }
     </section>
@@ -12487,7 +12593,7 @@ function renderLedgerInventoryOption(lot) {
   `;
 }
 
-function renderRecordItem(record) {
+function renderRecordItem(record, hasStock) {
   const label = typeLabel(record.type);
   const amountPrefix = record.type === "income" ? "+" : "-";
   const hasVoucher = Boolean(record.hasVoucher || record.voucher);
@@ -12515,7 +12621,7 @@ function renderRecordItem(record) {
         <button type="button" data-record-action="edit" data-record-id="${escapeHtml(record.id)}">修改</button>
         <button type="button" class="danger" data-record-action="delete" data-record-id="${escapeHtml(record.id)}">刪除</button>
       </div>
-      ${record.type === "income" ? renderInventoryMatchPanel(record) : ""}
+      ${record.type === "income" ? renderInventoryMatchPanel(record, hasStock) : ""}
     </article>
   `;
 }
@@ -12546,10 +12652,8 @@ function renderVoucherLinkList(record) {
   return `<div class="voucher-links">${linkHtml}${errorHtml}</div>`;
 }
 
-function renderInventoryMatchPanel(record) {
-  const availableLots = getAvailableInventoryLots();
-
-  if (!availableLots.length) {
+function renderInventoryMatchPanel(record, hasStock) {
+  if (!hasStock) {
     return `
       <div class="inventory-match-panel">
         <strong>庫存配對</strong>

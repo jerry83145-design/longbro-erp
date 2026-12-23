@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>隆博ERP</title>
-    <link rel="stylesheet" href="./styles.css?v=20261223-case-split" />
+    <link rel="stylesheet" href="./styles.css?v=20261224-costs" />
     <link rel="stylesheet" href="./sales-bonus.css?v=20261224-review" />
   </head>
   <body>
@@ -536,11 +536,11 @@
               </div>
               <div class="field">
                 <label for="inventoryUnitCostInput">單位成本</label>
-                <input id="inventoryUnitCostInput" type="number" min="0" step="1" inputmode="numeric" placeholder="0" />
+                <input id="inventoryUnitCostInput" type="number" min="0" step="any" inputmode="decimal" placeholder="0" />
               </div>
               <div class="field">
                 <label for="inventoryTotalCostInput">總成本</label>
-                <input id="inventoryTotalCostInput" type="number" min="0" step="1" inputmode="numeric" placeholder="自動計算" />
+                <input id="inventoryTotalCostInput" type="number" min="0" step="any" inputmode="decimal" placeholder="自動計算" />
               </div>
               <div class="field wide">
                 <label for="inventoryReferenceInput">關聯團／影片／來源</label>
@@ -911,6 +911,6 @@
     <div id="toast" class="toast" hidden></div>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script type="module" src="./src/app.js?v=20261224-review"></script>
+    <script type="module" src="./src/app.js?v=20261224-costs"></script>
   </body>
 </html>

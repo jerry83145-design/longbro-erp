@@ -3007,6 +3007,68 @@ textarea:focus {
   content: "－";
 }
 
+.category-breakdown .report-cost-review {
+  min-width: 0;
+  border-radius: 8px;
+}
+
+.category-breakdown .report-cost-review summary {
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.cost-review-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+
+.cost-review-filters select { width: auto; }
+.cost-review-filters input { flex: 1 1 240px; min-width: 0; max-width: 440px; }
+.report-cost-review [role="status"] { color: var(--muted); font-size: 14px; margin: 12px 0; }
+.cost-review-list { overflow: auto; max-height: 52vh; }
+.cost-review-list table { width: 100%; border-spacing: 0; font-size: 14px; }
+.cost-review-list th, .cost-review-list td {
+  padding: 10px;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.cost-review-list th { position: sticky; top: 0; background: #edf4f1; }
+.cost-review-list td:nth-child(2), .cost-review-list td:nth-child(3) {
+  min-width: 132px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cost-review-list td:nth-child(2) { width: 36%; min-width: 200px; }
+.cost-review-list :is(th,td):nth-child(n+4) { text-align: right; font-variant-numeric: tabular-nums; }
+.cost-review-list small { display: block; color: var(--muted); margin-top: 4px; }
+
+@media (max-width: 680px) {
+  .category-breakdown .report-cost-review summary { grid-template-columns: 20px minmax(0, 1fr); gap: 6px; }
+  .report-cost-review summary span { grid-column: 2; }
+  .cost-review-list :is(table,tbody) { display: block; }
+  .cost-review-list thead { display: none; }
+  .cost-review-list tr { display: grid; gap: 4px; border-top: 1px solid var(--line); padding: 12px 0; }
+  .cost-review-list table tr td:nth-child(n) {
+    display: block;
+    width: auto;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding: 2px;
+    border: none;
+  }
+  .cost-review-list table tr td[data-label] { text-align: right; }
+  .cost-review-list td[data-label]::before { content: attr(data-label); float: left; color: var(--muted); margin-right: 8px; }
+  .cost-review-list td:last-child { font-weight: 700; }
+}
+
 .category-row summary {
   grid-template-columns: 28px 1fr 140px 110px;
 }

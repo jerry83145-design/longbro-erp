@@ -5,6 +5,7 @@ const source=fs.readFileSync('src/app.js','utf8');
 const context=vm.createContext({console,structuredClone,inventoryCache:[],inventoryProductOverrides:{},getRecordTimeValue:()=>0,
   getInventoryOpening:()=>({sealedCaseQty:0,boxQty:0,cardQty:0,supplyQty:0,totalCost:0})});
 vm.runInContext(fs.readFileSync('src/inventory-product-manager.js','utf8').replace(/export /g,''),context);
+vm.runInContext(fs.readFileSync('src/inventory-cost.js','utf8').replace(/export /g,''),context);
 assert.equal(vm.runInContext('money(3260.1204)',context),'3,260');
 assert.equal(vm.runInContext('money(81503.01)',context),'81,503');
 assert.equal(vm.runInContext('money(3260.5)',context),'3,261');
