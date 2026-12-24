@@ -3261,6 +3261,62 @@ textarea:focus {
   line-height: 1.5;
 }
 
+.purchase-action-dialog {
+  width: min(640px, calc(100% - 24px));
+  max-width: none;
+  max-height: min(740px, calc(100dvh - 24px));
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 16px 60px rgb(10 28 30 / 18%);
+  overscroll-behavior: contain;
+}
+.purchase-action-dialog[open] {
+  display: grid;
+  grid-template-rows: auto auto minmax(72px, 1fr) auto;
+}
+.purchase-action-dialog::backdrop { background: rgb(8 30 30 / 48%); }
+.purchase-action-dialog header { padding: 20px 24px 16px; min-width: 0; }
+.purchase-action-dialog .eyebrow { margin: 0; overflow-wrap: anywhere; }
+.purchase-action-dialog h3 { font-size: 23px; margin: 6px 0 10px; }
+.purchase-action-dialog .purchase-subject {
+  margin: 0 0 6px;
+  max-height: 3em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.purchase-stock-heading, .purchase-action-dialog li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 13px 24px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.purchase-stock-heading { background: #edf5f1; flex-wrap: wrap; font-size: 14px; }
+.purchase-action-dialog ul { padding: 0; margin: 0; overflow: auto; background: #fff; }
+.purchase-action-dialog li div { min-width: 0; overflow-wrap: anywhere; }
+.purchase-action-dialog li span { display: block; margin-top: 4px; font-size: 14px; color: var(--muted); }
+.purchase-action-dialog li > strong { white-space: nowrap; }
+.purchase-action-dialog li b, .purchase-actions .blocked { font-size: 14px; color: var(--danger); }
+.purchase-actions { padding: 14px 24px 20px; border-top: 1px solid var(--line); }
+.purchase-actions p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+.purchase-actions form { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.purchase-actions .delete-with-stock { background: var(--danger); }
+.purchase-actions .delete-with-stock:enabled:hover { background: #852f2b; }
+@media (max-width: 560px) {
+  .purchase-action-dialog :is(header, .purchase-stock-heading, li, .purchase-actions) { padding: 12px 14px; }
+  .purchase-action-dialog h3 { font-size: 20px; }
+  .purchase-action-dialog li { font-size: 14px; }
+  .purchase-actions form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .purchase-actions button { padding-inline: 6px; }
+  .purchase-actions button:last-child { grid-column: 1 / -1; }
+}
+
 .inventory-draft-overlay {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -3434,6 +3490,21 @@ textarea:focus {
 .inventory-draft-table input[type="number"] { text-align: right; padding-inline: 8px; }
 .inventory-draft-table select { padding-inline: 8px; cursor: pointer; }
 .inventory-draft-table select:invalid { color: var(--muted); }
+.cost-only .inventory-draft-table th:last-child { width: 16%; }
+.cost-only .inventory-draft-table :is(input[readonly],select:disabled) {
+  color: var(--text);
+  background: #f6f8f7;
+  border-color: transparent;
+  opacity: 1;
+  cursor: default;
+}
+.inventory-draft-dialog.cost-only .inventory-draft-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.cost-only .inventory-draft-amounts { text-align: left; }
 
 .inventory-tax-check {
   display: flex;
@@ -3521,6 +3592,12 @@ textarea:focus {
   .inventory-draft-table tr td:nth-child(6) { align-self: end; text-align: right; line-height: 42px; }
   .inventory-draft-table output::before { content: "NT$ "; }
   .inventory-draft-table td:last-child button { min-height: 42px; }
+  .cost-only .inventory-draft-table tr td:last-child { grid-column: 5 / -1; }
+}
+
+@media (max-width: 679px) {
+  .cost-only .inventory-draft-table tr td:last-child { grid-column: 1 / -1; }
+  .cost-only .inventory-draft-footer > div { flex: 1 0 100%; }
 }
 
 @media (max-width: 520px) {

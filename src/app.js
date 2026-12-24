@@ -10,6 +10,7 @@ import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planP
 import { planCaseSplit, buildCaseSplitRecords } from "./inventory-case-split.js?v=20261223-case-split";
 import { inventoryAtCurrentCost, reconcileSalesCosts } from "./inventory-cost.js?v=20261224-costs2";
 import { inventoryLineCost, newInventoryDrafts, savedInventoryDraft } from "./inventory-pricing.js?v=20261224-inventory-tax";
+import { purchaseLots, purchaseUsage, assertPurchaseCurrent, checkPurchasePlan, writePurchaseCloud, writePurchaseLocal } from "./purchase-stock.js?v=20261224-purchase-links";
 
 const defaultOptionsByType = {
   expense: {
@@ -1334,7 +1335,15 @@ recordsList.addEventListener("click", async (event) => {
   }
 
   if (button.dataset.recordAction === "delete") {
-    await handleDeleteRecord(record);
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      await handleDeleteRecord(record);
+    } catch (error) {
+      showToast(`無法刪除：${error.message}`);
+    } finally {
+      button.disabled = isReadOnlyUser;
+    }
     return;
   }
 
@@ -1475,9 +1484,7 @@ ledgerForm.addEventListener("submit", async (event) => {
     const duplicate = editingRecordId ? null : findPossibleDuplicate(record);
     if (duplicate) {
       const shouldDeletePrevious = window.confirm(buildDuplicateMessage(duplicate, record));
-      if (shouldDeletePrevious) {
-        await deletePreviousRecord(duplicate);
-      }
+      if (shouldDeletePrevious && !await deletePreviousRecord(duplicate, true)) return;
     }
 
     if (editingRecordId) {
@@ -1493,17 +1500,24 @@ ledgerForm.addEventListener("submit", async (event) => {
         record.hasVoucher = true;
         record.pendingReason = resolveVoucherPendingReason(record);
       }
-      // Ledger entries can appear before linked inventory finishes loading at sign-in.
-      if (isConfigured && record.type === "expense" && fields.inventorySync.value === "yes" && !inventoryCache.length) {
-        await loadInventoryRecords();
+      const priceChanged = record.type === "expense" && previousRecord?.type === "expense" &&
+        Number(previousRecord.amount) !== Number(record.amount);
+      const purchase = priceChanged ? await loadPurchasePlan(previousRecord) : null;
+      if (purchase) {
+        if (!await editPurchasePrice(purchase, record)) return;
+      } else {
+        // Ledger entries can appear before linked inventory finishes loading at sign-in.
+        if (isConfigured && record.type === "expense" && fields.inventorySync.value === "yes" && !inventoryCache.length) {
+          await loadInventoryRecords();
+        }
+        await updateRecord(record);
       }
-      await updateRecord(record);
       if (record.type === "expense") {
         const savedRecord = { id: currentEditingId, ...stripFile(record) };
-        await handleLedgerInventorySync(savedRecord);
+        if (!purchase) await handleLedgerInventorySync(savedRecord);
         await handleLedgerAssetSync(savedRecord);
-        if (isConfigured) await loadInventoryRecords();
-        if (isConfigured) await loadAssetRecords();
+        if (isConfigured && !purchase) await loadInventoryRecords();
+        if (isConfigured && (!purchase || looksLikeFixedAssetExpense(savedRecord))) await loadAssetRecords();
       }
     } else if (isConfigured) {
       const savedId = await saveRecordToFirebase(record);
@@ -1536,7 +1550,7 @@ ledgerForm.addEventListener("submit", async (event) => {
   } finally {
     pendingLedgerInventorySelections = null;
     saveButton.disabled = false;
-    saveButton.textContent = "儲存紀錄";
+    saveButton.textContent = editingRecordId ? "更新紀錄" : "儲存紀錄";
   }
 });
 
@@ -2397,40 +2411,196 @@ function buildDuplicateMessage(previous, current) {
   ].join("\n");
 }
 
-async function deletePreviousRecord(record) {
-  await softDeleteRecord("ledgerRecords", record.id, record);
-  recordsCache = recordsCache.filter((item) => item.id !== record.id);
-  if (!isConfigured) saveLocalRecords();
+async function loadPurchasePlan(record) {
+  assertCanWrite();
+  const owner = currentUser?.uid;
+  let inventory, ledger;
+  if (isConfigured) {
+    if (!owner || !db) throw Error("請先登入。");
+    const stockQuery = readableCollectionQuery("inventoryRecords", null);
+    // An empty cache at sign-in is not evidence that a purchase has no stock.
+    if (!hasInventoryEntryForLedger(record.id)) {
+      const linked = await firebaseApi.getDocsFromServer(firebaseApi.query(stockQuery,
+        firebaseApi.where("linkedLedgerId", "==", record.id)));
+      if (!linked.docs.some(doc => !doc.data().deletedAt && doc.data().action === "in")) return null;
+    }
+    const read = async query => (await firebaseApi.getDocsFromServer(query)).docs
+      .map(doc => ({ ...doc.data(), id: doc.id })).filter(row => !row.deletedAt);
+    [inventory, ledger] = await Promise.all([read(stockQuery), read(readableCollectionQuery("ledgerRecords", null))]);
+    if (currentUser?.uid !== owner) throw Error("登入帳號已變動，請重新整理。");
+  } else {
+    inventory = JSON.parse(localStorage.getItem("inventoryRecordsPreview") || "[]");
+    ledger = JSON.parse(localStorage.getItem("ledgerRecordsPreview") || "[]");
+  }
+  const lots = purchaseLots(record.id, inventory).sort(compareSyncedInventoryItems);
+  if (!lots.length) return null;
+  const current = ledger.find(row => row.id === record.id);
+  assertPurchaseCurrent(record, current);
+  return { record: current, lots, blocked: purchaseUsage(lots, inventory, ledger, getAvailableInventoryLots(inventory)) };
 }
 
-async function handleDeleteRecord(record) {
-  const confirmed = window.confirm(
-    `確定要刪除這筆紀錄嗎？\n\n日期：${record.date}\n項目：${record.item}\n金額：NT$ ${formatNumber(record.amount)}`,
-  );
-  if (!confirmed) return;
+function choosePurchaseAction({ record, lots, blocked }, newAmount = null) {
+  const deleting = newAmount === null;
+  const locked = deleting && blocked.size > 0;
+  const title = deleting ? "是否一併刪除庫存？" : "是否一併修改庫存成本？";
+  const dialog = document.createElement("dialog");
+  dialog.className = "purchase-action-dialog";
+  dialog.setAttribute("aria-label", title);
+  dialog.innerHTML = `
+    <header>
+      <p class="eyebrow">${escapeHtml(record.date)} · ${escapeHtml(record.counterparty || "進貨")}</p>
+      <h3>${title}</h3>
+      <p class="purchase-subject">${escapeHtml(record.item)}</p>
+      <strong>支出 NT$ ${formatNumber(record.amount)}${deleting ? "" : ` → NT$ ${formatNumber(newAmount)}`}</strong>
+    </header>
+    <div class="purchase-stock-heading">
+      <strong>關聯入庫 · ${lots.length} 筆</strong>
+      <span>庫存成本 NT$ ${formatNumber(lots.reduce((sum, lot) => sum + savedInventoryDraft(lot).originalTotal, 0))}</span>
+    </div>
+    <ul>${lots.map(lot => {
+      const product = productIdentity(lot, inventoryProductOverrides);
+      const reason = blocked.get(lot.id);
+      return `<li>
+        <div><strong>${escapeHtml(product.name)}</strong>
+          <span>${escapeHtml(inventoryTypeLabels[product.type] || "庫存")} · ${formatInventorySplitNumber(lot.quantity)} ${inventoryUnitLabels[product.type] || "件"}</span>
+          ${reason ? `<b>${reason}</b>` : ""}
+        </div>
+        <strong>NT$ ${formatNumber(savedInventoryDraft(lot).originalTotal)}</strong>
+      </li>`;
+    }).join("")}</ul>
+    <div class="purchase-actions">
+      <p class="${locked ? "blocked" : ""}">${locked
+        ? "有品項已使用，無法一併刪除。請先核對出庫、拆箱或收入配對。"
+        : deleting ? "只刪支出會保留庫存，再次入庫可能重複計算。"
+          : blocked.size ? "更正成本會連動已售商品的銷貨成本及損益報表。" : "只改支出會保留原庫存成本。"}
+      </p>
+      <form method="dialog">
+        <button class="secondary-button" value="cancel" autofocus>取消</button>
+        <button class="secondary-button" value="ledger">${deleting ? "只刪除支出" : "只改支出"}</button>
+        <button class="${deleting ? "delete-with-stock" : ""}" value="both" ${locked ? "disabled" : ""}>${deleting ? "支出及庫存一併刪除" : "連動庫存"}</button>
+      </form>
+    </div>`;
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(dialog.returnValue || "cancel");
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
 
-  await deletePreviousRecord(record);
-  resetEditingState();
+async function editPurchasePrice(plan, record) {
+  const choice = await choosePurchaseAction(plan, record.amount);
+  if (choice === "cancel") return false;
+  let prices = [];
+  if (choice === "both") {
+    if (plan.lots.some(lot => !Number.isFinite(Number(lot.quantity)) || Number(lot.quantity) <= 0)) {
+      throw Error("原入庫數量無效，請先核對庫存明細。");
+    }
+    prices = await confirmInventoryInDrafts(record, plan.lots.map(lot => inventoryDraftFromLot(lot, record)), true);
+    if (!prices) return false;
+  }
+  await commitPurchase(plan, { action: "update", withStock: choice === "both", record, prices });
+  return true;
+}
+
+async function commitPurchase(plan, { action, withStock, record, prices }) {
+  assertCanWrite();
+  const deleting = action === "delete";
+  if (withStock) {
+    if (deleting && plan.blocked.size) throw Error("已使用的庫存不可連動刪除。");
+    const fresh = await loadPurchasePlan(plan.record);
+    if (!fresh) throw Error("關聯庫存已變動，請重新整理後再確認。");
+    checkPurchasePlan(plan, fresh);
+  }
+  const time = isConfigured ? firebaseApi.serverTimestamp() : new Date();
+  const actor = currentUser?.email || "local-preview";
+  const removal = { deletedAt: time, deletedBy: actor, updatedAt: time };
+  const changes = [];
+  function addChange(collectionName, before, updates) {
+    const log = buildAuditLog(action, collectionName, before.id, before, { ...before, ...updates });
+    changes.push({ collectionName, record: before, updates, log });
+  }
+  addChange("ledgerRecords", plan.record, deleting ? removal : buildLedgerUpdate(record));
+  if (withStock && deleting) {
+    for (const lot of plan.lots) addChange("inventoryRecords", lot, removal);
+  } else if (withStock) {
+    for (const { existing, inputUnitCost, taxIncluded, totalCost } of prices) {
+      const initial = savedInventoryDraft(existing);
+      if (inputUnitCost === initial.inputUnitCost && taxIncluded === initial.taxIncluded) continue;
+      addChange("inventoryRecords", existing, {
+        inputUnitCost, taxIncluded, totalCost, unitCost: totalCost / Number(existing.quantity),
+        updatedAt: time, updatedBy: actor,
+      });
+    }
+  }
+
+  if (isConfigured) {
+    await writePurchaseCloud(firebaseApi, db, changes);
+    const refreshed = await Promise.allSettled([loadRecords(), loadInventoryRecords()]);
+    if (refreshed.some(result => result.status === "rejected")) {
+      window.alert("異動已儲存，但畫面未完整更新。請重新整理，勿重複送出。");
+    }
+  } else {
+    writePurchaseLocal(localStorage, changes);
+    recordsCache = loadLocalRecords();
+    inventoryCache = loadLocalInventoryRecords();
+  }
+  refreshPurchaseViews();
+}
+
+function refreshPurchaseViews() {
+  renderInventory();
+  renderInventoryOutSelector();
   renderRecords(recordsCache);
   updateSummary(recordsCache);
   renderCustomReport();
   renderCashflow();
   renderPendingCenter();
   renderSettlementCenter();
-  showToast("紀錄已刪除。");
+  renderVoucherCenter();
 }
 
-async function updateRecord(record) {
+async function deletePreviousRecord(record, alreadyConfirmed = false) {
+  assertCanWrite();
+  const purchase = record.type === "expense" ? await loadPurchasePlan(record) : null;
+  if (purchase) {
+    const choice = await choosePurchaseAction(purchase);
+    if (choice === "cancel") return false;
+    await commitPurchase(purchase, { action: "delete", withStock: choice === "both" });
+    return true;
+  }
+  if (!alreadyConfirmed && !window.confirm(
+    `確定要刪除這筆紀錄嗎？\n\n日期：${record.date}\n項目：${record.item}\n金額：NT$ ${formatNumber(record.amount)}`,
+  )) return false;
+  await softDeleteRecord("ledgerRecords", record.id, record);
+  recordsCache = recordsCache.filter((item) => item.id !== record.id);
+  if (!isConfigured) saveLocalRecords();
+  refreshPurchaseViews();
+  return true;
+}
+
+async function handleDeleteRecord(record) {
+  if (!await deletePreviousRecord(record)) return;
+  if (editingRecordId === record.id) clearButton.click();
+  showToast("已移至回收桶。");
+}
+
+function buildLedgerUpdate(record) {
   const newVoucherMetadata = buildVoucherMetadata(record.voucherFiles);
   const existingVoucherNames = getVoucherNames(record);
-  const cleanedRecord = {
+  return {
     ...stripFile(record),
     voucher: record.voucher || newVoucherMetadata[0] || null,
     vouchers: newVoucherMetadata.length ? newVoucherMetadata : record.vouchers || [],
     voucherFileNames: newVoucherMetadata.length ? newVoucherMetadata.map((file) => file.name) : existingVoucherNames,
     updatedAt: isConfigured ? firebaseApi.serverTimestamp() : new Date(),
   };
+}
 
+async function updateRecord(record) {
+  const cleanedRecord = buildLedgerUpdate(record);
   const previousRecord = recordsCache.find((item) => item.id === editingRecordId);
   await writeAuditLog("update", "ledgerRecords", editingRecordId, previousRecord, cleanedRecord);
 
@@ -2816,17 +2986,19 @@ async function handleLedgerInventorySync(record) {
   }
 }
 
+function inventoryDraftFromLot(item, record) {
+  return {
+    ...savedInventoryDraft(item),
+    existing: item,
+    type: productIdentity(item, inventoryProductOverrides).type,
+    name: item.name || record.minor || record.item,
+  };
+}
+
 async function createInventoryInFromExpense(record) {
-  const existingInventoryItems = inventoryCache
-    .filter((item) => !item.deletedAt && item.linkedLedgerId === record.id && item.action === "in")
-    .sort(compareSyncedInventoryItems);
+  const existingInventoryItems = purchaseLots(record.id, inventoryCache).sort(compareSyncedInventoryItems);
   const drafts = existingInventoryItems.length
-    ? existingInventoryItems.map((item) => ({
-      ...savedInventoryDraft(item),
-      existing: item,
-      type: productIdentity(item, inventoryProductOverrides).type,
-      name: item.name || record.minor || record.item,
-    }))
+    ? existingInventoryItems.map(item => inventoryDraftFromLot(item, record))
     : buildInventoryInDraftsFromExpense(record);
   const inventoryItems = await confirmInventoryInDrafts(record, drafts);
   if (inventoryItems === null) return;
@@ -2877,19 +3049,20 @@ function buildInventoryInDraftsFromExpense(record) {
   return newInventoryDrafts(baseItems, Number(record.amount || 0));
 }
 
-function confirmInventoryInDrafts(record, drafts) {
+function confirmInventoryInDrafts(record, drafts, costOnly = false) {
   return new Promise((resolve) => {
+    const title = costOnly ? "修改庫存成本" : "確認入庫品項";
     const overlay = document.createElement("div");
     overlay.className = "match-dialog-overlay inventory-draft-overlay";
     overlay.innerHTML = `
-      <div class="match-dialog inventory-draft-dialog" role="dialog" aria-modal="true" aria-label="確認入庫品項">
+      <div class="match-dialog inventory-draft-dialog${costOnly ? " cost-only" : ""}" role="dialog" aria-modal="true" aria-label="${title}">
         <div class="match-dialog-header">
           <div>
             <p class="eyebrow">未稅單價加計 5%</p>
-            <h3>確認入庫品項</h3>
+            <h3>${title}</h3>
             <p>${escapeHtml(record.item || "支出紀錄")} · 支出 NT$ ${formatNumber(record.amount || 0)}</p>
           </div>
-          <button type="button" data-inventory-draft-cancel aria-label="取消入庫">×</button>
+          <button type="button" data-inventory-draft-cancel aria-label="取消${title}">×</button>
         </div>
         <div class="inventory-draft-table-wrap">
           <table class="inventory-draft-table">
@@ -2901,24 +3074,24 @@ function confirmInventoryInDrafts(record, drafts) {
                 <th>輸入單價</th>
                 <th>已含稅</th>
                 <th>入帳總成本</th>
-                <th></th>
+                ${costOnly ? "" : "<th></th>"}
               </tr>
             </thead>
             <tbody data-inventory-draft-rows></tbody>
           </table>
         </div>
         <div class="inventory-draft-footer">
-          <div class="inventory-draft-tools">
+          ${costOnly ? "" : `<div class="inventory-draft-tools">
             <button type="button" class="secondary-button" data-inventory-draft-add>＋新增細項</button>
             <button type="button" class="secondary-button" data-inventory-draft-add-batch>＋新增 5 列</button>
-          </div>
+          </div>`}
           <div class="inventory-draft-amounts" role="status">
             <strong data-inventory-draft-total></strong>
             <span data-inventory-draft-difference></span>
           </div>
           <div class="inventory-draft-actions">
             <button type="button" class="secondary-button" data-inventory-draft-cancel>取消</button>
-            <button type="button" data-inventory-draft-confirm>確認入庫</button>
+            <button type="button" data-inventory-draft-confirm>${costOnly ? "確認更新" : "確認入庫"}</button>
           </div>
         </div>
       </div>
@@ -2994,10 +3167,15 @@ function confirmInventoryInDrafts(record, drafts) {
         <td data-label="輸入單價"><input type="number" min="0" step="any" inputmode="decimal" data-inventory-draft-unit-cost value="${item.inputUnitCost ?? ""}" /></td>
         <td><label class="inventory-tax-check"><input type="checkbox" data-inventory-draft-tax-included aria-label="已含稅" ${item.taxIncluded ? "checked" : ""} /><span>已含稅</span></label></td>
         <td><output data-inventory-draft-total-cost aria-label="入帳總成本"></output></td>
-        <td><button type="button" class="secondary-button compact-button" data-inventory-draft-remove>刪除</button></td>
+        ${costOnly ? "" : '<td><button type="button" class="secondary-button compact-button" data-inventory-draft-remove>刪除</button></td>'}
       `;
       const nameField = row.querySelector("[data-inventory-draft-name]");
       const typeField = row.querySelector("[data-inventory-draft-type]");
+      if (costOnly) {
+        nameField.readOnly = true;
+        typeField.disabled = true;
+        row.querySelector("[data-inventory-draft-qty]").readOnly = true;
+      }
       if (item.type) {
         typeField.value = item.type;
       } else {
@@ -3012,6 +3190,9 @@ function confirmInventoryInDrafts(record, drafts) {
     drafts.forEach(addRow);
     updateTotals();
 
+    overlay.addEventListener("keydown", event => {
+      if (event.key === "Escape") close(null);
+    });
     tbody.addEventListener("input", updateTotals);
 
     overlay.addEventListener("click", (event) => {
@@ -3038,15 +3219,19 @@ function confirmInventoryInDrafts(record, drafts) {
         const { items, invalidField, difference } = updateTotals();
         if (invalidField) return invalidField.reportValidity();
         if (!items.length) return window.alert("請至少填寫一筆入庫品項。");
+        if (costOnly && difference && items.every((item, index) =>
+          item.inputUnitCost === drafts[index].inputUnitCost && item.taxIncluded === drafts[index].taxIncluded)) {
+          return window.alert("尚未修改庫存成本，請輸入新單價，或取消後選擇「只改支出」。");
+        }
         if (difference && !window.confirm(
-          `支出金額 NT$ ${formatNumber(record.amount)}\n${totalLabel.textContent}（${differenceLabel.textContent}）\n\n是否仍要依此合計入庫？支出金額不會更改。取消可返回修改。`
+          `支出金額 NT$ ${formatNumber(record.amount)}\n${totalLabel.textContent}（${differenceLabel.textContent}）\n\n${costOnly ? "仍要依上述金額更新支出和庫存成本嗎？" : "是否仍要依此合計入庫？支出金額不會更改。"}取消可返回修改。`
         )) return;
         close(items);
       }
     });
 
     document.body.appendChild(overlay);
-    tbody.querySelector("[data-inventory-draft-name]")?.focus();
+    tbody.querySelector(costOnly ? "[data-inventory-draft-unit-cost]" : "[data-inventory-draft-name]")?.focus();
   });
 }
 
@@ -4840,8 +5025,8 @@ function getBankTransactionAmount(transaction) {
   return Number(transaction.deposit || 0) || Number(transaction.withdrawal || 0);
 }
 
-async function writeAuditLog(action, collectionName, recordId, before = null, after = null) {
-  const log = {
+function buildAuditLog(action, collectionName, recordId, before, after) {
+  return {
     action,
     collectionName,
     recordId,
@@ -4851,7 +5036,10 @@ async function writeAuditLog(action, collectionName, recordId, before = null, af
     createdBy: currentUser?.email || "local-preview",
     userId: currentUser?.uid || "local-preview",
   };
+}
 
+async function writeAuditLog(action, collectionName, recordId, before = null, after = null) {
+  const log = buildAuditLog(action, collectionName, recordId, before, after);
   if (isConfigured) {
     await firebaseApi.addDoc(firebaseApi.collection(db, "auditLogs"), log);
     return;
@@ -5012,8 +5200,10 @@ async function loadRecycleBinRecords() {
   const deletedRecords = [];
 
   for (const collectionInfo of recycleCollections) {
+    // Linked deletions may be older than the first page of active records.
+    const includeAll = ["ledgerRecords", "inventoryRecords"].includes(collectionInfo.name);
     const snapshot = await firebaseApi.getDocs(
-      readableCollectionQuery(collectionInfo.name, 200),
+      readableCollectionQuery(collectionInfo.name, includeAll ? null : 200),
     );
 
     snapshot.docs
