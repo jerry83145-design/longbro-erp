@@ -9,6 +9,7 @@ import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20
 import { productIdentity, overrideFingerprint, inventoryChangeFingerprint, planProductChange, openInventoryProductManager } from "./inventory-product-manager.js?v=20261223-clear-inputs";
 import { planCaseSplit, buildCaseSplitRecords } from "./inventory-case-split.js?v=20261223-case-split";
 import { inventoryAtCurrentCost, reconcileSalesCosts } from "./inventory-cost.js?v=20261224-costs2";
+import { inventoryLineCost, newInventoryDrafts, savedInventoryDraft } from "./inventory-pricing.js?v=20261224-inventory-tax";
 
 const defaultOptionsByType = {
   expense: {
@@ -1491,6 +1492,10 @@ ledgerForm.addEventListener("submit", async (event) => {
         record.hasVoucher = true;
         record.pendingReason = resolveVoucherPendingReason(record);
       }
+      // Ledger entries can appear before linked inventory finishes loading at sign-in.
+      if (isConfigured && record.type === "expense" && fields.inventorySync.value === "yes" && !inventoryCache.length) {
+        await loadInventoryRecords();
+      }
       await updateRecord(record);
       if (record.type === "expense") {
         const savedRecord = { id: currentEditingId, ...stripFile(record) };
@@ -2811,9 +2816,8 @@ async function createInventoryInFromExpense(record) {
     .sort(compareSyncedInventoryItems);
   const drafts = existingInventoryItems.length
     ? existingInventoryItems.map((item) => ({
+      ...savedInventoryDraft(item),
       name: item.name || record.minor || record.item,
-      quantity: Number(item.quantity || 1),
-      totalCost: Number(item.totalCost || 0),
     }))
     : buildInventoryInDraftsFromExpense(record);
   const inventoryItems = await confirmInventoryInDrafts(record, drafts);
@@ -2859,22 +2863,22 @@ function buildInventoryInDraftsFromExpense(record) {
     name: record.minor || record.item || "未命名貨品",
     quantity: inferInventoryQuantityFromText(record.item) || 1,
   }];
-  return allocateInventoryCost(baseItems, Number(record.amount || 0));
+  return newInventoryDrafts(baseItems, Number(record.amount || 0));
 }
 
 function confirmInventoryInDrafts(record, drafts) {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
-    overlay.className = "match-dialog-overlay";
+    overlay.className = "match-dialog-overlay inventory-draft-overlay";
     overlay.innerHTML = `
       <div class="match-dialog inventory-draft-dialog" role="dialog" aria-modal="true" aria-label="確認入庫品項">
         <div class="match-dialog-header">
           <div>
-            <p class="eyebrow">INVENTORY ITEMS</p>
+            <p class="eyebrow">未稅單價加計 5%</p>
             <h3>確認入庫品項</h3>
             <p>${escapeHtml(record.item || "支出紀錄")} · 支出 NT$ ${formatNumber(record.amount || 0)}</p>
           </div>
-          <button type="button" data-inventory-draft-cancel>×</button>
+          <button type="button" data-inventory-draft-cancel aria-label="取消入庫">×</button>
         </div>
         <div class="inventory-draft-table-wrap">
           <table class="inventory-draft-table">
@@ -2882,8 +2886,9 @@ function confirmInventoryInDrafts(record, drafts) {
               <tr>
                 <th>品名</th>
                 <th>數量</th>
-                <th>單位成本</th>
-                <th>總成本</th>
+                <th>輸入單價</th>
+                <th>已含稅</th>
+                <th>入帳總成本</th>
                 <th></th>
               </tr>
             </thead>
@@ -2895,7 +2900,10 @@ function confirmInventoryInDrafts(record, drafts) {
             <button type="button" class="secondary-button" data-inventory-draft-add>＋新增細項</button>
             <button type="button" class="secondary-button" data-inventory-draft-add-batch>＋新增 5 列</button>
           </div>
-          <strong data-inventory-draft-total>總成本 NT$ 0</strong>
+          <div class="inventory-draft-amounts" role="status">
+            <strong data-inventory-draft-total></strong>
+            <span data-inventory-draft-difference></span>
+          </div>
           <div class="inventory-draft-actions">
             <button type="button" class="secondary-button" data-inventory-draft-cancel>取消</button>
             <button type="button" data-inventory-draft-confirm>確認入庫</button>
@@ -2906,6 +2914,8 @@ function confirmInventoryInDrafts(record, drafts) {
 
     const tbody = overlay.querySelector("[data-inventory-draft-rows]");
     const totalLabel = overlay.querySelector("[data-inventory-draft-total]");
+    const differenceLabel = overlay.querySelector("[data-inventory-draft-difference]");
+    const initialValues = new WeakMap();
 
     const close = (value) => {
       overlay.remove();
@@ -2913,53 +2923,75 @@ function confirmInventoryInDrafts(record, drafts) {
     };
 
     const updateTotals = () => {
+      const items = [];
+      let invalidField = null;
       let grandTotal = 0;
       tbody.querySelectorAll("tr").forEach((row) => {
-        const quantity = Number(row.querySelector("[data-inventory-draft-qty]")?.value || 0);
-        const unitCost = Number(row.querySelector("[data-inventory-draft-unit-cost]")?.value || 0);
-        const totalCost = Math.max(0, quantity * unitCost);
-        const totalInput = row.querySelector("[data-inventory-draft-total-cost]");
-        if (totalInput) totalInput.value = totalCost ? formatInventoryDraftAmount(totalCost) : "";
+        const nameField = row.querySelector("[data-inventory-draft-name]");
+        const qtyField = row.querySelector("[data-inventory-draft-qty]");
+        const priceField = row.querySelector("[data-inventory-draft-unit-cost]");
+        const taxIncluded = row.querySelector("[data-inventory-draft-tax-included]").checked;
+        const totalOutput = row.querySelector("[data-inventory-draft-total-cost]");
+        const name = nameField.value.trim();
+        const quantity = qtyField.valueAsNumber;
+        const inputUnitCost = priceField.valueAsNumber;
+        const initial = initialValues.get(row);
+        const unchanged = initial.originalTotal != null && initial.quantity === quantity &&
+          initial.inputUnitCost === inputUnitCost && initial.taxIncluded === taxIncluded;
+        // Keep previously posted fractional totals exact when reopening a historical purchase.
+        const totalCost = unchanged ? initial.originalTotal : inventoryLineCost(quantity, inputUnitCost, taxIncluded);
+        totalOutput.value = totalCost == null ? "" : formatNumber(totalCost);
+        priceField.setAttribute("aria-label", taxIncluded ? "含稅單價" : "未稅單價");
+        if (!name && !priceField.value && !priceField.validity.badInput && quantity === 1 && !initial.name) return;
+        nameField.setCustomValidity(name ? "" : "請填寫品名。");
+        qtyField.setCustomValidity(quantity > 0 ? "" : "請輸入大於 0 的數量。");
+        priceField.setCustomValidity(totalCost == null ? "請輸入有效的單價，搭貨請填 0。" : "");
+        if (!name || totalCost == null) {
+          invalidField ??= !name ? nameField : !(quantity > 0) ? qtyField : priceField;
+          return;
+        }
+        items.push({ name, quantity, inputUnitCost, taxIncluded, totalCost });
         grandTotal += totalCost;
       });
-      totalLabel.textContent = `總成本 NT$ ${formatInventoryDraftAmount(grandTotal)}`;
+      const difference = Math.round(grandTotal) - Number(record.amount);
+      totalLabel.textContent = `入帳合計 NT$ ${formatNumber(grandTotal)}`;
+      differenceLabel.textContent = invalidField ? "品項資料未填完整"
+        : difference ? `比支出${difference > 0 ? "多" : "少"} NT$ ${formatNumber(Math.abs(difference))}` : "與支出相符";
+      differenceLabel.classList.toggle("warn", Boolean(invalidField || difference));
+      return { items, invalidField, difference };
     };
 
     const addRow = (item = {}) => {
-      const quantity = Number(item.quantity || 1);
-      const totalCost = Number(item.totalCost || 0);
-      const unitCost = quantity ? totalCost / quantity : 0;
       const row = document.createElement("tr");
+      initialValues.set(row, item);
       row.innerHTML = `
-        <td><input type="text" data-inventory-draft-name value="${escapeHtml(item.name || "")}" placeholder="例如：130pt卡磚" /></td>
-        <td><input type="number" min="1" step="1" inputmode="numeric" data-inventory-draft-qty value="${quantity || 1}" /></td>
-        <td><input type="number" min="0" step="0.01" inputmode="decimal" data-inventory-draft-unit-cost value="${unitCost ? formatInventoryDraftAmount(unitCost) : ""}" /></td>
-        <td><input type="number" step="0.01" tabindex="-1" data-inventory-draft-total-cost readonly /></td>
+        <td><input type="text" data-inventory-draft-name aria-label="品名" value="${escapeHtml(item.name || "")}" placeholder="品名" /></td>
+        <td data-label="數量"><input type="number" min="0" step="any" inputmode="decimal" aria-label="數量" data-inventory-draft-qty value="${item.quantity ?? 1}" /></td>
+        <td data-label="輸入單價"><input type="number" min="0" step="any" inputmode="decimal" data-inventory-draft-unit-cost value="${item.inputUnitCost ?? ""}" /></td>
+        <td><label class="inventory-tax-check"><input type="checkbox" data-inventory-draft-tax-included aria-label="已含稅" ${item.taxIncluded ? "checked" : ""} /><span>已含稅</span></label></td>
+        <td><output data-inventory-draft-total-cost aria-label="入帳總成本"></output></td>
         <td><button type="button" class="secondary-button compact-button" data-inventory-draft-remove>刪除</button></td>
       `;
       tbody.appendChild(row);
-      updateTotals();
     };
 
-    (drafts.length ? drafts : [{ name: record.minor || record.item || "", quantity: 1, totalCost: Number(record.amount || 0) }]).forEach(addRow);
+    drafts.forEach(addRow);
+    updateTotals();
 
-    overlay.addEventListener("input", (event) => {
-      if (event.target.matches("[data-inventory-draft-qty], [data-inventory-draft-unit-cost]")) updateTotals();
-    });
+    tbody.addEventListener("input", updateTotals);
 
     overlay.addEventListener("click", (event) => {
       if (event.target.closest("[data-inventory-draft-cancel]")) {
         close(null);
         return;
       }
-      if (event.target.closest("[data-inventory-draft-add]")) {
-        addRow({ quantity: 1 });
-        tbody.querySelector("tr:last-child [data-inventory-draft-name]")?.focus();
-        return;
-      }
-      if (event.target.closest("[data-inventory-draft-add-batch]")) {
-        Array.from({ length: 5 }).forEach(() => addRow({ quantity: 1 }));
-        tbody.querySelector("tr:last-child [data-inventory-draft-name]")?.focus();
+      const add = event.target.closest("[data-inventory-draft-add], [data-inventory-draft-add-batch]");
+      if (add) {
+        const count = add.hasAttribute("data-inventory-draft-add-batch") ? 5 : 1;
+        const first = tbody.rows.length;
+        for (let i = 0; i < count; i++) addRow();
+        updateTotals();
+        tbody.rows[first].querySelector("[data-inventory-draft-name]").focus();
         return;
       }
       const removeButton = event.target.closest("[data-inventory-draft-remove]");
@@ -2969,26 +3001,18 @@ function confirmInventoryInDrafts(record, drafts) {
         return;
       }
       if (event.target.closest("[data-inventory-draft-confirm]")) {
-        updateTotals();
-        const items = Array.from(tbody.querySelectorAll("tr")).map((row) => {
-          const name = row.querySelector("[data-inventory-draft-name]")?.value.trim() || "";
-          const quantity = Number(row.querySelector("[data-inventory-draft-qty]")?.value || 0);
-          const unitCost = Number(row.querySelector("[data-inventory-draft-unit-cost]")?.value || 0);
-          return { name, quantity, totalCost: quantity * unitCost };
-        }).filter((item) => item.name && item.quantity > 0);
+        const { items, invalidField, difference } = updateTotals();
+        if (invalidField) return invalidField.reportValidity();
+        if (!items.length) return window.alert("請至少填寫一筆入庫品項。");
+        if (difference && !window.confirm(
+          `支出金額 NT$ ${formatNumber(record.amount)}\n${totalLabel.textContent}（${differenceLabel.textContent}）\n\n是否仍要依此合計入庫？支出金額不會更改。取消可返回修改。`
+        )) return;
         close(items);
       }
     });
 
     document.body.appendChild(overlay);
     tbody.querySelector("[data-inventory-draft-name]")?.focus();
-  });
-}
-
-function formatInventoryDraftAmount(value) {
-  return Number(value || 0).toLocaleString("en-US", {
-    maximumFractionDigits: 4,
-    useGrouping: false,
   });
 }
 
@@ -3005,17 +3029,6 @@ function parseInventoryItemsFromText(text) {
         .trim();
       return { name: name || part, quantity };
     });
-}
-
-function allocateInventoryCost(items, totalAmount) {
-  const totalQuantity = items.reduce((sum, item) => sum + Number(item.quantity || 0), 0) || items.length || 1;
-  let allocated = 0;
-  return items.map((item, index) => {
-    const isLast = index === items.length - 1;
-    const totalCost = isLast ? Math.max(0, totalAmount - allocated) : Math.round(totalAmount * Number(item.quantity || 0) / totalQuantity);
-    allocated += totalCost;
-    return { ...item, totalCost };
-  });
 }
 
 function parseInventoryInPrompt(text) {
@@ -3047,6 +3060,8 @@ function buildInventoryInRecordFromExpense(record, item) {
     source: "支出同步入庫",
     name: item.name,
     quantity: item.quantity,
+    inputUnitCost: item.inputUnitCost,
+    taxIncluded: item.taxIncluded,
     unitCost: Number(item.totalCost || 0) / item.quantity,
     totalCost: Number(item.totalCost || 0),
     reference: `支出：${record.item}`,
