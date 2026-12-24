@@ -34,7 +34,7 @@ const defaultOptionsByType = {
 
 const defaultExpenseAccountTree = {
   進貨成本: {
-    貨品: ["盒卡", "單卡", "套組", "待確認", "自訂"],
+    貨品: ["卡盒", "單卡", "自訂"],
     包材: ["卡套", "磁吸磚", "紙箱", "耗材", "待確認", "自訂"],
     運費: ["國內運費", "海外運費", "待確認", "自訂"],
     稅捐規費: ["關稅", "進口稅費", "待確認", "自訂"],
@@ -1307,6 +1307,8 @@ resetOptionsButton.addEventListener("click", () => {
 
 clearButton.addEventListener("click", () => {
   ledgerForm.reset();
+  resetEditingState();
+  if (recordType === "expense") renderExpenseDependentOptions({ preserveMiddle: false, preserveMinor: false });
   setDefaultDate();
   voucherInput.value = "";
   voucherPreview.textContent = "目前默認：無發票";
@@ -1315,7 +1317,6 @@ clearButton.addEventListener("click", () => {
   fields.noteText.hidden = true;
   renderSettlementStatusOptions();
   renderLedgerInventorySync();
-  resetEditingState();
 });
 
 document.querySelector("#refreshRecordsButton").addEventListener("click", loadRecords);
@@ -1727,6 +1728,11 @@ function getExpenseMiddleOptions(major, currentValue = "") {
 function getExpenseMinorOptions(major, middle, currentValue = "") {
   const tree = getExpenseAccountTree();
   const minorOptions = tree[major]?.[middle] || [];
+  if (major === "進貨成本" && middle === "貨品") {
+    // Present the combined category without rewriting saved settings or past ledger entries.
+    const extras = minorOptions.filter(value => !["完整箱", "散盒", "盒卡", "自訂"].includes(value));
+    return uniqueOptions(["卡盒", "單卡"], extras, editingRecordId ? [currentValue] : [], ["自訂"]);
+  }
   const fallback = minorOptions.length ? minorOptions : optionsByType.expense.minors;
   return uniqueOptions(fallback, [currentValue], ["自訂"]);
 }
@@ -2817,6 +2823,8 @@ async function createInventoryInFromExpense(record) {
   const drafts = existingInventoryItems.length
     ? existingInventoryItems.map((item) => ({
       ...savedInventoryDraft(item),
+      existing: item,
+      type: productIdentity(item, inventoryProductOverrides).type,
       name: item.name || record.minor || record.item,
     }))
     : buildInventoryInDraftsFromExpense(record);
@@ -2828,25 +2836,28 @@ async function createInventoryInFromExpense(record) {
     return;
   }
 
-  if (inventoryItems.some(item => inferInventoryTypeFromExpenseRecord(record, item) === 'supply')) {
-    showToast('包材已改為直接認列費用，不再新增庫存。請將包材與貨品分開記錄；原有包材歷史保留。');
-    return;
-  }
+  // Keep each selection on its original lot even when an earlier row was removed.
+  const removed = new Set(existingInventoryItems);
   for (const [index, item] of inventoryItems.entries()) {
     const inventoryRecord = {
       ...buildInventoryInRecordFromExpense(record, item),
       syncOrder: index,
     };
-    const existingInventory = existingInventoryItems[index];
-    if (existingInventory) {
-      await updateSyncedInventoryRecord(existingInventory, inventoryRecord);
+    if (item.existing) {
+      removed.delete(item.existing);
+      await updateSyncedInventoryRecord(item.existing, inventoryRecord);
     } else {
       await addInventoryRecord(inventoryRecord);
     }
   }
 
-  for (const extraRecord of existingInventoryItems.slice(inventoryItems.length)) {
+  for (const extraRecord of removed) {
     await softDeleteRecord("inventoryRecords", extraRecord.id, extraRecord);
+  }
+  if (!isConfigured && removed.size) {
+    inventoryCache = inventoryCache.filter(item => !removed.has(item));
+    saveLocalInventoryRecords();
+    renderInventory();
   }
 }
 
@@ -2885,6 +2896,7 @@ function confirmInventoryInDrafts(record, drafts) {
             <thead>
               <tr>
                 <th>品名</th>
+                <th>庫存類型</th>
                 <th>數量</th>
                 <th>輸入單價</th>
                 <th>已含稅</th>
@@ -2928,6 +2940,7 @@ function confirmInventoryInDrafts(record, drafts) {
       let grandTotal = 0;
       tbody.querySelectorAll("tr").forEach((row) => {
         const nameField = row.querySelector("[data-inventory-draft-name]");
+        const typeField = row.querySelector("[data-inventory-draft-type]");
         const qtyField = row.querySelector("[data-inventory-draft-qty]");
         const priceField = row.querySelector("[data-inventory-draft-unit-cost]");
         const taxIncluded = row.querySelector("[data-inventory-draft-tax-included]").checked;
@@ -2943,19 +2956,24 @@ function confirmInventoryInDrafts(record, drafts) {
         totalOutput.value = totalCost == null ? "" : formatNumber(totalCost);
         priceField.setAttribute("aria-label", taxIncluded ? "含稅單價" : "未稅單價");
         if (!name && !priceField.value && !priceField.validity.badInput && quantity === 1 && !initial.name) return;
-        nameField.setCustomValidity(name ? "" : "請填寫品名。");
+        // A prior product correction can change the displayed type without changing the source lot.
+        const sameProduct = initial.existing && initial.name === name && initial.type === typeField.value;
+        const type = sameProduct ? initial.existing.type : typeField.value;
+        const effectiveType = productIdentity({ name, type }, inventoryProductOverrides).type;
+        const supply = isInventorySupply(record, name) || initial.existing?.type === "supply";
+        nameField.setCustomValidity(supply ? "包材已改為直接認列費用，請與貨品分開記錄。" : name ? "" : "請填寫品名。");
+        typeField.setCustomValidity(!typeField.value ? "請選擇庫存類型。"
+          : effectiveType !== typeField.value ? `此品名已改列為${inventoryTypeLabels[effectiveType]}，請確認品名或類型。` : "");
         qtyField.setCustomValidity(quantity > 0 ? "" : "請輸入大於 0 的數量。");
         priceField.setCustomValidity(totalCost == null ? "請輸入有效的單價，搭貨請填 0。" : "");
-        if (!name || totalCost == null) {
-          invalidField ??= !name ? nameField : !(quantity > 0) ? qtyField : priceField;
-          return;
-        }
-        items.push({ name, quantity, inputUnitCost, taxIncluded, totalCost });
+        invalidField ??= [nameField, typeField, qtyField, priceField].find(field => !field.validity.valid);
+        if (!name || supply || totalCost == null) return;
+        items.push({ name, type, quantity, inputUnitCost, taxIncluded, totalCost, existing: initial.existing });
         grandTotal += totalCost;
       });
       const difference = Math.round(grandTotal) - Number(record.amount);
       totalLabel.textContent = `入帳合計 NT$ ${formatNumber(grandTotal)}`;
-      differenceLabel.textContent = invalidField ? "品項資料未填完整"
+      differenceLabel.textContent = invalidField ? invalidField.validationMessage
         : difference ? `比支出${difference > 0 ? "多" : "少"} NT$ ${formatNumber(Math.abs(difference))}` : "與支出相符";
       differenceLabel.classList.toggle("warn", Boolean(invalidField || difference));
       return { items, invalidField, difference };
@@ -2966,12 +2984,28 @@ function confirmInventoryInDrafts(record, drafts) {
       initialValues.set(row, item);
       row.innerHTML = `
         <td><input type="text" data-inventory-draft-name aria-label="品名" value="${escapeHtml(item.name || "")}" placeholder="品名" /></td>
+        <td data-label="庫存類型">
+          <select data-inventory-draft-type aria-label="庫存類型" required>
+            <option value="">請選擇</option>
+            ${["sealedCase", "box", "card"].map(type => `<option value="${type}">${inventoryTypeLabels[type]}</option>`).join("")}
+          </select>
+        </td>
         <td data-label="數量"><input type="number" min="0" step="any" inputmode="decimal" aria-label="數量" data-inventory-draft-qty value="${item.quantity ?? 1}" /></td>
         <td data-label="輸入單價"><input type="number" min="0" step="any" inputmode="decimal" data-inventory-draft-unit-cost value="${item.inputUnitCost ?? ""}" /></td>
         <td><label class="inventory-tax-check"><input type="checkbox" data-inventory-draft-tax-included aria-label="已含稅" ${item.taxIncluded ? "checked" : ""} /><span>已含稅</span></label></td>
         <td><output data-inventory-draft-total-cost aria-label="入帳總成本"></output></td>
         <td><button type="button" class="secondary-button compact-button" data-inventory-draft-remove>刪除</button></td>
       `;
+      const nameField = row.querySelector("[data-inventory-draft-name]");
+      const typeField = row.querySelector("[data-inventory-draft-type]");
+      if (item.type) {
+        typeField.value = item.type;
+      } else {
+        const suggestType = () => { typeField.value = suggestInventoryType(record.minor, nameField.value); };
+        suggestType();
+        nameField.addEventListener("input", suggestType);
+        typeField.addEventListener("change", () => nameField.removeEventListener("input", suggestType), { once: true });
+      }
       tbody.appendChild(row);
     };
 
@@ -3055,7 +3089,7 @@ function buildInventoryInRecordFromExpense(record, item) {
   return {
     date: record.date,
     month: record.month,
-    type: inferInventoryTypeFromExpenseRecord(record, item),
+    type: item.type,
     action: "in",
     source: "支出同步入庫",
     name: item.name,
@@ -3070,12 +3104,20 @@ function buildInventoryInRecordFromExpense(record, item) {
   };
 }
 
-function inferInventoryTypeFromExpenseRecord(record, item) {
+function isInventorySupply(record, name) {
   const categoryText = `${record.major || ""} ${record.middle || ""} ${record.minor || ""}`;
-  const itemText = `${item.name || ""}`;
-  if (/包材|包裝|耗材/.test(categoryText)) return "supply";
-  if (/卡磚|卡夾|卡膜|自黏袋|自粘袋|保護套|team\s*bag|sleeve|toploader|holder/i.test(itemText)) return "supply";
-  return inferInventoryTypeFromText(`${categoryText} ${itemText}`);
+  return /包裝/.test(categoryText) || /包材|耗材|紙箱|氣泡|膠帶|信封|保護殼|卡磚|卡夾/.test(`${categoryText} ${name}`) ||
+    /卡膜|自黏袋|自粘袋|保護套|team\s*bag|sleeve|toploader|holder/i.test(name);
+}
+
+function suggestInventoryType(minor, name) {
+  // A full case can also contain "Box" in its product name.
+  if (/完整箱|整箱|一箱|箱裝|原箱|未拆箱|(?:full|sealed)[\s_-]*cases?\b|\bcases?\b/i.test(name)) return "sealedCase";
+  if (/散盒|單盒|盒裝|\d+盒|box(?:es)?\b/i.test(name)) return "box";
+  if (/散卡|單卡|卡片/.test(name) || minor === "單卡") return "card";
+  if (minor === "完整箱") return "sealedCase";
+  if (minor === "散盒") return "box";
+  return "";
 }
 
 async function updateSyncedInventoryRecord(previousRecord, updatedFields) {
@@ -3455,14 +3497,6 @@ function buildInventoryOutboundFromSelection(item) {
 
 function formatInventorySplitNumber(value) {
   return Number(value || 0).toLocaleString("zh-TW", { maximumFractionDigits: 4 });
-}
-
-function inferInventoryTypeFromText(text) {
-  if (/包材|紙箱|氣泡|膠帶|耗材|信封|保護殼|卡磚|卡夾/.test(text)) return "supply";
-  if (/完整箱|整箱|一箱|箱裝|原箱|未拆箱|sealed\s*case|case/i.test(text)) return "sealedCase";
-  if (/散卡|卡片|單卡|球員卡/.test(text)) return "card";
-  if (/散盒|卡盒|盒/.test(text)) return "box";
-  return "box";
 }
 
 function getSelectedLedgerInventoryLots() {
@@ -12571,7 +12605,7 @@ function renderLedgerInventorySync() {
   }
 
   if (recordType === "expense") {
-    fields.inventorySyncHint.textContent = `儲存後會拆分品項並詢問入庫清單；例如「卡模*2、卡夾*2」會分別入庫，成本可在確認框中調整。`;
+    fields.inventorySyncHint.textContent = "入庫類型：完整箱（箱）、散盒（盒）、散卡（張）。";
     fields.inventoryPicker.innerHTML = "";
     return;
   }
