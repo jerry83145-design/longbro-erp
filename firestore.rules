@@ -110,6 +110,37 @@ service cloud.firestore {
       }
     }
 
+    // Private publication directory. Only the exact Google recipient can get a view.
+    match /hostBonus/{month} {
+      function manager() {
+        return ownerUser() && request.auth.token.email_verified == true;
+      }
+      function trialMonth() {
+        return month in ['2026-12', '2027-01', '2027-02'];
+      }
+      allow get: if manager() && trialMonth();
+      allow create, update: if manager() && trialMonth()
+        && request.resource.data.keys().hasOnly(['routes', 'revision'])
+        && request.resource.data.routes is list
+        && request.resource.data.revision is string;
+      allow list, delete: if false;
+
+      match /views/{email} {
+        allow get: if trialMonth() && signedIn()
+          && request.auth.token.email_verified == true
+          && request.auth.token.firebase.sign_in_provider == 'google.com'
+          && request.auth.token.email.lower() == email;
+        allow list: if false;
+        allow create, update: if manager() && trialMonth()
+          && request.resource.data.keys().hasOnly(['month', 'role', 'name', 'bonus', 'items', 'updatedAt'])
+          && request.resource.data.month == month && request.resource.data.role == '主播'
+          && request.resource.data.name is string && request.resource.data.name.size() <= 40
+          && request.resource.data.bonus is number && request.resource.data.items is list
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if manager() && trialMonth();
+      }
+    }
+
     match /systemSettings/{settingId} {
       allow read: if allowedReader();
       allow create, update: if ownerUser();

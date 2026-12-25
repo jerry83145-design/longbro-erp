@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>隆博ERP</title>
     <link rel="stylesheet" href="./styles.css?v=20261224-purchase-links" />
-    <link rel="stylesheet" href="./sales-bonus.css?v=20261225-sales-sku" />
+    <link rel="stylesheet" href="./sales-bonus.css?v=20261225-host" />
   </head>
   <body>
     <div class="dashboard-shell">
@@ -213,7 +213,13 @@
                 </select>
               </label>
             </div>
-            <p data-bonus-status role="status">管理者試算草稿，尚未開放員工登入。</p>
+            <div class="host-tools">
+              <button type="button" data-host-admin>發布主播試算</button>
+              <button type="button" class="secondary-button" data-host-copy>複製主播網址</button>
+              <a href="./bonus.html" target="_blank" rel="noopener noreferrer">開啟主播入口 ↗</a>
+              <span role="status" data-copy-status></span>
+            </div>
+            <p data-bonus-status role="status">管理者試算草稿，須另外發布給本人。</p>
             <div data-bonus-content></div>
           </details>
           <section class="ledger-panel sales-record-panel">
@@ -911,6 +917,6 @@
     <div id="toast" class="toast" hidden></div>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script type="module" src="./src/app.js?v=20261225-sales-sku"></script>
+    <script type="module" src="./src/app.js?v=20261225-host"></script>
   </body>
 </html>

@@ -234,3 +234,16 @@
   .bonus-cash .cash-list { overflow:visible; }
   .bonus-cash footer { position:static; }
 }
+.host-tools, .host-publisher [data-recipients] > div {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px;
+}
+.host-tools { margin:16px 0 8px; }
+.host-tools a { color:var(--accent-dark); font-weight:650; padding:8px; }
+.host-tools [role=status], .host-publisher [data-recipients] span { overflow-wrap:anywhere; }
+dialog.host-publisher { width:min(540px,94vw); padding:22px; max-height:88dvh; overflow:auto; }
+.host-publisher [data-publish-form] { display:grid; gap:12px; margin:12px 0 22px; }
+.host-publisher [data-publish-form] label { display:grid; gap:5px; }
+.host-publisher :is(input,select) { min-width:0; width:100%; }
+.host-publisher [data-recipients] > div { justify-content:space-between; padding:8px 0; border-top:1px solid var(--line); }
+.host-publisher [data-summary], .host-publisher [role=status] { font-weight:650; color:var(--accent-dark); }
+.host-publisher footer { display:flex; justify-content:flex-end; margin-top:8px; }
