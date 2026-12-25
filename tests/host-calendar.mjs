@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {daysInMonth,parseCodes,marginSummary} from '../src/host-calendar.js';
-import {reconcileCalendar,assignCalendarDays,trialBySku,useFinalFile,teamMargins} from '../src/sales-bonus.js';
+import {daysInMonth,parseCodes,marginSummary,grossGoal} from '../src/host-calendar.js';
+import {reconcileCalendar,assignCalendarDays,trialBySku,useFinalFile,teamMargins,auditCalendar} from '../src/sales-bonus.js';
 const month='2026-12',date=month+'-03';
 const marginData=teamMargins({gross:100.01,rows:[
   {date,confirmed:true,gross:152.14,host:'A',helper:'B'},
@@ -19,6 +19,32 @@ const batch=(id,orders)=>({id,name:id,savedAt:date,savedOrders:structuredClone(o
 const a=order('A',[line('001',100),line('001',53,3)]),b=order('B',[line('BK-2',50)]),c=order('C',[line('001',80)]);
 const source=[batch('1',[a,b]),batch('2',[c])];
 const draft={dates:{},terms:{},finals:[]};
+assert.equal(grossGoal(null).percent,null);
+assert.equal(grossGoal(500000).caption,'剛好達標');
+assert.equal(grossGoal(499999.99).delta,-.01);
+assert.equal(grossGoal(1000000).percent,200);
+assert.equal(grossGoal(1000000).caption,'超標 NT$ 500,000');
+const registered={...first,email:'team@example.org',id:date+'~甲',helpers:['一','二'],revision:'1'};
+const saved=assignCalendarDays(draft,[registered]);
+assert.deepEqual(Object.values(saved.terms).map(t=>t.helper),registered.helpers);
+const receipts=source.map((s,i)=>({...s,postings:[{date,codes:i?['001']:first.codes}]}));
+const check=(files=receipts,config=draft,days=[registered])=>auditCalendar(files,config,month,days)[0];
+const overlap=check().items[0];
+assert.ok(overlap.canAccept);
+assert.equal(check().ready,false);
+assert.equal(check().items[1].issue,'');
+assert.ok(!check(source).ready);
+const kept={...draft,calendarChecks:{[overlap.checkKey]:{basis:overlap.basis}}};
+assert.equal(check(receipts,kept).ready,true);
+assert.ok(!check(receipts,kept,[{...registered,revision:'2'}]).ready);
+assert.ok(!check(receipts,draft,[registered,{...registered,name:'乙'}]).items[0].canAccept);
+assert.ok(!check(receipts,saved,[{...registered,helpers:['三','二']}]).items[0].canAccept);
+assert.ok(!check(receipts,draft,[{...registered,codes:['00001']}]).items[0].canAccept);
+const split=structuredClone(receipts);split[1].postings[0].date='2026-12-04';
+assert.match(check(split,kept).items[0].issue,/上播日與入帳日不同/);
+assert.ok(check(split,kept).items[0].canAccept);
+assert.ok(!check(split,kept).ready);
+console.log('PASS: threshold, per-group helpers, dates, source overlap and automatic invalidation of manual review.');
 const run=(s=source,d=draft,days=[first])=>reconcileCalendar(s,d,month,days);
 assert.equal(daysInMonth(month).length,31);
 assert.equal(daysInMonth('2027-02').length,28);

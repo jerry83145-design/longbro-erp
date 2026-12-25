@@ -162,10 +162,10 @@ async function run(){
       const uid='manager-'+runId;
       window.mock.sub=uid;
       const db=api.getFirestore(initializeApp({projectId:'demo-host-bonus',apiKey:'demo',appId:'demo'}));
-      const {trialBySku}=await import('./src/sales-bonus.js?v=20261226-team');
+      const {trialBySku}=await import('./src/sales-bonus.js?v=20261226-performance');
       const item={row:2,price:900000,sku:'TEST-1',quantity:1,override:'',name:'商品',spec:''};
       const date='2026-12-21',key=JSON.stringify([date,item.sku]);
-      const config={dates:{[JSON.stringify([item.sku])]:date},terms:{[key]:{host:'範例主播',helper:'其他人',cost:'100000'}},
+      const config={dates:{[JSON.stringify([item.sku])]:date},terms:{[key]:{host:'範例主播',helper:'幫手甲',cost:'100000'}},
         finals:[{name:'sample.xlsx',sheet:'orders',skus:[item.sku],orders:[
           {id:'order',row:2,original:900000,status:'已成立',payment:'已付款',items:[item]}]}]};
       config.terms[key].confirmed=trialBySku([],config,'2026-12').rows[0].signature;
@@ -173,7 +173,10 @@ async function run(){
       localStorage.setItem('longbroSalesCalculation:v1',JSON.stringify([150,90].map((n,i)=>{
         const orders=[{id:'daily-'+i,row:2,original:n,payment:'已付款',status:'已成立',items:[{...item,sku:'0002',price:n}]}];
         orders.push({id:'shared-'+i,row:3,original:n,payment:'已付款',status:'已成立',items:[{...item,sku:'D-'+i,price:n}]});
-        return {id:'saved-'+i,name:'receipt-'+i,sheet:'Orders',orders,savedOrders:orders,savedAt:'2026-12-0'+(i+1)};
+        if(!i)orders.push(config.finals[0].orders[0]);
+        const postings=[{date,codes:i?['D-1']:['D-0','TEST-1','0002']}];
+        if(i)postings.push({date:'2026-12-22',codes:['0002']});
+        return {id:'saved-'+i,name:'receipt-'+i,sheet:'Orders',orders,postings,savedOrders:orders,savedAt:'2026-12-0'+(i+1)};
       })));
       await window.useTestOwner(api,db,{uid,email:owner,emailVerified:true});
     },{owner,runId,remote});
@@ -183,7 +186,7 @@ async function run(){
     await erp.click('[data-host-admin]');
     await erp.selectOption('[data-host]',{label:'範例主播'});
     assert.match(await erp.textContent('[data-summary]'),/28,500/);
-    assert.doesNotMatch(await erp.textContent('[data-host]'),/其他人/);
+    assert.doesNotMatch(await erp.textContent('[data-host]'),/幫手甲/);
     const recipient='test-'+runId+'@example.org';
     await erp.fill('[data-address]',recipient);
     erp.on('dialog',d=>d.accept());
@@ -209,14 +212,23 @@ async function run(){
     assert.equal(await performer.locator('#cal-grid button').count(),31);
     await performer.click('[data-date="2026-12-21"]');
     await performer.fill('#codes','TEST-1、TEST-1');
+    const helper=(page,value,index=0)=>page.locator('#helpers input').nth(index).fill(value);
+    await helper(performer,'幫手甲');
     await performer.click('#save-day');
     await performer.locator('#day-items').getByText('待核對').waitFor();
     await performer.waitForFunction(()=>document.querySelector('#codes').value==='TEST-1');
     await performer.click('[data-date="2026-12-22"]');
     await performer.fill('#codes','TEST-1');
+    await helper(performer,'幫手甲');
     await performer.click('#save-day');
-    await performer.locator('#day-note').getByText(/已登記在/).waitFor();
+    await performer.locator('#day-items').getByText('待核對').waitFor();
+    await erp.waitForFunction(()=>document.querySelector('[data-performance-content]').textContent.includes('重複登記'));
+    assert.doesNotMatch(await performer.innerText('body'),/重複登記|日期衝突/);
+    await performer.fill('#codes','');
     performer.once('dialog',d=>d.accept());
+    await performer.click('#save-day');
+    await performer.locator('#day-items').getByText('待核對').waitFor({state:'detached'});
+    await erp.waitForFunction(()=>!document.querySelector('[data-performance-content]').textContent.includes('重複登記'));
     await performer.click('[data-date="2026-12-21"]');
     assert.doesNotMatch(await performer.innerText('body'),/900,000|100,000|其他人/);
     await photo(performer,'calendar-pending');
@@ -232,7 +244,7 @@ async function run(){
       const ok=async fn=>{try{await fn();return true;}catch(err){if(err.code==='permission-denied')return false;throw err;}};
       const p=api.doc(database,'hostCalendars',address);
       const d=api.doc(p,'days','2026-12-21'),ap=api.doc(p,'approved','2026-12-21');
-      const doc={codes:'TEST-2',updatedAt:api.serverTimestamp()};
+      const doc={codes:'TEST-2',helpers:['測試'],updatedAt:api.serverTimestamp()};
       return Promise.all([ok(()=>api.getDocFromServer(d)),ok(()=>api.getDocFromServer(ap)),
         ok(()=>api.getDocsFromServer(api.collection(p,'approved'))),ok(()=>api.getDocsFromServer(api.collection(database,'hostCalendars'))),
         ok(()=>api.setDoc(d,doc)),ok(()=>api.setDoc(ap,{items:[{sku:'TEST-1',sales:99}],updatedAt:api.serverTimestamp()})),
@@ -268,17 +280,43 @@ async function run(){
     await card.getByText('撤回本日銷售').click();
     await performer.locator('#codes').waitFor();
     assert.doesNotMatch(await performer.innerText('body'),/900,000|28,500/);
-    await performer.click('[data-date="2026-12-22"]');
-    await performer.fill('#codes','0002');
+    await performer.click('[data-date="2026-12-23"]');
+    await performer.fill('#codes','000X');
+    await helper(performer,'暫填');
     await performer.click('#save-day');
     await performer.locator('#day-items').getByText('待核對').waitFor();
-    await review.locator('[data-reload]').click();
+    await review.locator('[data-close]').click();
+    await erp.locator('[data-performance-badge]').getByText('1').waitFor();
+    await erp.click('[data-view="performance"]');
+    const board=erp.locator('#performanceView');
+    await board.locator('[data-performance-month]').selectOption('2026-12');
+    await board.getByText(/找不到貨號/).waitFor();
+    await board.locator('.perf-line').filter({hasText:'000X'}).getByText('修正').click();
+    const edit=erp.locator('dialog.perf-edit');
+    await edit.locator('[name=date]').fill('2026-12-22');
+    await edit.locator('[name=sku]').fill('0002');
+    await edit.locator('[name=helper]').fill('幫手乙');
+    await edit.getByText('儲存修正').click();
+    await board.getByText(/上播日與入帳日不同/).waitFor();
+    assert.equal(await board.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await performer.click('[data-date="2026-12-22"]');
+    await performer.waitForFunction(()=>document.querySelector('#codes').value==='0002');
+    assert.equal(await performer.inputValue('#helpers input'),'幫手乙');
+    assert.doesNotMatch(await performer.innerText('body'),/receipt-0|上播日與入帳日不同|當日入帳團號/);
+    await erp.setViewportSize({width:1360,height:940});
+    await photo(erp,'performance');
+    await board.getByText('保留上播日').click();
+    await board.getByText('已確認保留上播日').waitFor();
+    await erp.locator('[data-performance-badge]').waitFor({state:'hidden'});
+    await erp.waitForFunction(()=>document.querySelector('[data-cloud-status]').textContent.includes('已同步'));
+    await board.locator('[data-performance-review]').click();
     const dailyCard=card.filter({hasText:'2026-12-22'});
     await dailyCard.getByText('當日銷售合計　NT$ 240',{exact:true}).waitFor();
     await dailyCard.getByText('核對並發布銷售').click();
     await performer.locator('#day-items').getByText('NT$ 240',{exact:true}).waitFor();
     await dailyCard.getByText('帶入上播日與主播').click();
     await review.waitFor({state:'detached'});
+    await erp.click('[data-view="sales"]');
     await erp.waitForFunction(()=>document.querySelector('[data-cloud-status]').textContent.includes('已同步'));
     await erp.click('[data-host-calendar]');
     await dailyCard.getByText('已發布銷售').waitFor();
@@ -308,16 +346,34 @@ async function run(){
       assert.equal(await page.innerText('#monthly-margin'),'尚未發布');
     }
     await shared.selectOption('#team-host','範例主播');
-    await shared.fill('#codes','TEST-1、D-0');await shared.click('#save-day');
-    await otherWindow.locator('#day-items').getByText('TEST-1',{exact:true}).waitFor();
+    await shared.fill('#codes','TEST-1、D-0');
+    await helper(shared,'幫手甲');await helper(shared,'幫手乙',1);await shared.click('#save-day');
+    await otherWindow.locator('#day-items').getByText(/TEST-1 · 幫手甲/).waitFor();
+    await otherWindow.locator('#day-items').getByText(/D-0 · 幫手乙/).waitFor();
     await otherWindow.selectOption('#team-host','乙主播');
-    await otherWindow.fill('#codes','TEST-1');await otherWindow.click('#save-day');
-    await otherWindow.locator('#day-note').getByText(/已登記在/).waitFor();
-    await otherWindow.fill('#codes','D-1');await otherWindow.click('#save-day');
-    await shared.locator('#day-items').getByText('D-1',{exact:true}).waitFor();
+    await otherWindow.fill('#codes','TEST-1');await helper(otherWindow,'幫手丙');
+    await otherWindow.click('#save-day');
+    await erp.waitForFunction(()=>document.querySelector('[data-performance-content]').textContent.includes('重複登記'));
+    await otherWindow.fill('#codes','D-1');await helper(otherWindow,'幫手丙');await otherWindow.click('#save-day');
+    await shared.locator('#day-items').getByText(/D-1 · 幫手丙/).waitFor();
     assert.equal(await shared.inputValue('#codes'),'TEST-1\nD-0');
     assert.doesNotMatch(await shared.innerText('body'),/900,000|預估獎金|個人獎金|800,000/);
-    await review.locator('[data-reload]').click();
+    await review.locator('[data-close]').click();
+    await erp.click('[data-view="performance"]');
+    await board.getByText('D-1',{exact:true}).waitFor();
+    const move=async host=>{
+      await board.locator('.perf-line').filter({hasText:'D-0'}).getByText('修正').click();
+      await edit.locator('[name=host]').selectOption(host);
+      await edit.getByText('儲存修正').click();
+      await edit.waitFor({state:'detached'});
+      await board.locator('.perf-day').filter({hasText:host}).getByText('D-0',{exact:true}).waitFor();
+    };
+    await move('乙主播');
+    await otherWindow.waitForFunction(()=>document.querySelector('#codes').value==='D-1\nD-0');
+    assert.deepEqual(await otherWindow.locator('#helpers input').evaluateAll(xs=>xs.map(x=>x.value)),['幫手丙','幫手乙']);
+    await move('範例主播');
+    await shared.waitForFunction(()=>document.querySelector('#codes').value==='TEST-1\nD-0');
+    await board.locator('[data-performance-review]').click();
     const sharedCards=review.locator('[data-list] .review-card').filter({hasText:company});
     for(const presenter of ['範例主播','乙主播']){
       const item=sharedCards.filter({hasText:presenter});
@@ -325,9 +381,18 @@ async function run(){
       await item.getByText('已發布銷售',{exact:true}).waitFor();
     }
     await shared.locator('#monthly-sales').getByText('NT$ 900,240').waitFor();
+    await erp.waitForFunction(()=>!document.querySelector('#performanceView .perf-line button'));
+    const locked=await erp.evaluate(async address=>{
+      const ref=api.doc(database,'hostCalendars',address,'days','2026-12-21~乙主播');
+      try{await api.setDoc(ref,{codes:'TEST',helpers:['x'],updatedAt:api.serverTimestamp()});return false;}
+      catch(e){return e.code==='permission-denied';}
+    },company);
+    assert.ok(locked);
     assert.equal(await shared.innerText('#monthly-margin'),'尚未發布');
     await review.getByRole('button',{name:'發布合計毛利',exact:true}).click();
     await shared.locator('#monthly-margin').getByText('NT$ 800,000').waitFor();
+    await shared.locator('#team-target').getByText('達成率 160%').waitFor();
+    await shared.locator('#team-target').getByText('超標 NT$ 300,000').waitFor();
     assert.match(await otherWindow.innerText('#day-items'),/當日合計毛利\s*NT\$ 800,000/);
     assert.doesNotMatch(await shared.innerText('body'),/獎金|28,500|100,000|其他人/);
     assert.equal(await shared.isVisible('#day-entry'),false);
@@ -337,7 +402,7 @@ async function run(){
     const restrictions=(page)=>page.evaluate(async address=>{
       const ok=async fn=>{try{await fn();return true;}catch(e){if(e.code==='permission-denied')return false;throw e;}};
       const profile=api.doc(database,'hostCalendars',address),margin=api.doc(profile,'margins','2026-12');
-      const put=id=>ok(()=>api.setDoc(api.doc(profile,'days',id),{codes:'test',updatedAt:api.serverTimestamp()}));
+      const put=id=>ok(()=>api.setDoc(api.doc(profile,'days',id),{codes:'test',helpers:['測試'],updatedAt:api.serverTimestamp()}));
       return Promise.all([ok(()=>api.getDocFromServer(margin)),ok(()=>api.getDocsFromServer(api.collection(profile,'margins'))),
         ok(()=>api.setDoc(margin,{totals:{},updatedAt:api.serverTimestamp()})),ok(()=>api.deleteDoc(margin)),
         ok(()=>api.getDocFromServer(api.doc(database,'hostBonus','2026-12','views',address))),
@@ -358,6 +423,7 @@ async function run(){
     await review.getByRole('button',{name:'撤回合計毛利'}).click();
     await shared.locator('#monthly-margin').getByText('尚未發布').waitFor();
     assert.equal(await shared.innerText('#monthly-sales'),'NT$ 900,240');
+    if(!await review.locator('[data-roster]').isVisible())await review.locator('[data-fold]>summary').click();
     await review.locator('[data-roster] > div').filter({hasText:company}).getByRole('button',{name:'停用'}).click();
     await shared.getByText('共用月曆已停用。').waitFor();
     assert.doesNotMatch(await shared.innerText('body'),/900,240|TEST-1|800,000|獎金/);
