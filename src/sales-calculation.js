@@ -74,8 +74,21 @@ export async function readSalesFile(file,XLSX,draft){
 }
 export const isCancelled = o => ['已取消','取消'].includes(o.status);
 export const needsSalesReview = o => o.payment==='未付款'||o.original===0;
+const normalizeSku=value=>String(value??'').trim()||'未提供貨號';
+const skuKey=i=>normalizeSku(i.sku);
+const orderCodes=o=>new Set(o.items.map(skuKey));
+function sourceSubtotal(o){
+  if(Object.hasOwn(o,'sourceSubtotal'))return o.sourceSubtotal;
+  if(!o.items.every(i=>typeof i.price==='number'&&typeof i.quantity==='number'))return null;
+  return o.items.reduce((n,i)=>n+i.price*i.quantity,0);
+}
+function orderDifference(o){
+  const subtotal=sourceSubtotal(o);
+  return subtotal===null?null:subtotal-o.original;
+}
 export function allocatedAmount(o,i){
   if(o.payment!=='已付款'||o.original===0)return null;
+  if(Object.hasOwn(i,'sourceAmount'))return i.sourceAmount;
   const weights=o.items.map(x=>x.price*x.quantity);
   if(o.items.some(x=>typeof x.price!=='number'||typeof x.quantity!=='number')||weights.some(x=>!Number.isFinite(x)||x<0))return null;
   const sum=weights.reduce((a,b)=>a+b,0),index=o.items.indexOf(i);
@@ -89,10 +102,35 @@ export function itemAmount(o,i) {
   return allocatedAmount(o,i);
 }
 export const effectiveAmount = o => Math.round(o.items.reduce((n,i)=>n+(itemAmount(o,i)??0),0)*100)/100;
+
+// Allocate against the original basket before removing any lines. Re-splitting
+// a partial order must keep the original rounding, even on the last cent.
+function selectOrder(o,codes){
+  const items=o.items.filter(i=>codes.has(skuKey(i)));
+  if(!items.length)return null;
+  if(items.length===o.items.length)return o;
+  const dropped=[...orderCodes(o)].filter(s=>!codes.has(s));
+  const omittedSkus=(o.omittedSkus||[]).concat(dropped);
+  return {...o,omittedSkus,sourceSubtotal:sourceSubtotal(o),
+    items:items.map(i=>({...i,sourceAmount:allocatedAmount(o,i)}))};
+}
+export function selectSalesSkus(orders,codes){
+  return orders.map(o=>selectOrder(o,codes)).filter(Boolean);
+}
+// Excluding a saved group is reversible. Neither its saved amounts nor a
+// separate in-progress edit is overwritten when the selection changes.
+export function activeSalesOrders(batch,snapshot=true){
+  const orders=snapshot?(batch.savedOrders??batch.orders):batch.orders;
+  if(!batch.excludedSkus?.length)return orders;
+  const excluded=new Set(batch.excludedSkus);
+  const codes=new Set(orders.flatMap(o=>o.items.map(skuKey)).filter(s=>!excluded.has(s)));
+  return selectSalesSkus(orders,codes);
+}
+
 export function salesTotals(orders){
   const skus=new Map();let total=0,pending=0;
   for(const o of orders.filter(o=>!isCancelled(o)))for(const i of o.items){
-    const a=itemAmount(o,i);const key=i.sku||'未提供貨號';
+    const a=itemAmount(o,i);const key=skuKey(i);
     const entry=skus.get(key)||{sku:key,names:[],amount:0,pending:0};
     if(i.name&&!entry.names.includes(i.name))entry.names.push(i.name);
     if(a===null){entry.pending++;pending++;}else{entry.amount=Math.round((entry.amount+a)*100)/100;total=Math.round((total+a)*100)/100;}skus.set(key,entry);
@@ -102,7 +140,7 @@ export function salesTotals(orders){
 function skuSummary(stats){
   return `<table class="sales-sku-table"><thead><tr><th>品名</th><th>貨號</th><th>金額</th><th>待補填列數</th></tr></thead><tbody>${stats.skus.map(s=>`<tr><td>${s.names.map(esc).join('<br>')||'未提供品名'}</td><td>${esc(s.sku)}</td><td>${s.amount.toLocaleString('zh-TW',{minimumFractionDigits:0,maximumFractionDigits:0})}</td><td>${s.pending}</td></tr>`).join('')}</tbody></table>`;
 }
-// Match a whole order. Multiple rows for one SKU may be different teams or quantities.
+// Multiple rows for one SKU may be different teams or quantities.
 const productFacts = i => [String(i.sku??'').trim(), i.name??'', i.spec??'', i.price, i.quantity];
 function orderFacts(o) {
   const lines = o.items.map(productFacts);
@@ -118,38 +156,209 @@ function draftAmounts(order){
 export function diffReasons(old, incoming) {
   const fields = ['訂單狀態','付款狀態','訂單金額','商品明細'];
   const previous = orderFacts(old), next = orderFacts(incoming);
-  return fields.filter((_,i) => JSON.stringify(previous[i]) !== JSON.stringify(next[i]));
+  const reasons=fields.filter((_,i) => JSON.stringify(previous[i]) !== JSON.stringify(next[i]));
+  if(!reasons.length&&(old.omittedSkus||incoming.omittedSkus)){
+    const allocations=o=>o.items.map(i=>JSON.stringify([...productFacts(i),allocatedAmount(o,i)])).sort();
+    if(JSON.stringify(allocations(old))!==JSON.stringify(allocations(incoming)))reasons.push('商品分攤金額');
+  }
+  return reasons;
 }
-export function reviewSalesOrders(orders, batches, exceptId) {
+export function salesHistory(batches,exceptId){
   const history = new Map();
   for(const b of batches) {
     if (!b.savedAt || (exceptId != null && b.id === exceptId)) continue;
-    for(const o of b.savedOrders ?? b.orders) {
+    for(const o of activeSalesOrders(b)) {
       const key = String(o.id).trim();
       if (!history.has(key)) history.set(key, []);
       history.get(key).push({b,o});
     }
   }
+  return history;
+}
+// A new download may redistribute an unchanged order total. Never combine
+// shares from different allocations, or substitute a manual receipt here.
+function splitAmountsChanged(order,matches){
+  if(order.payment!=='已付款'||!order.original)return false;
+  const shares=new Map(),subtotal=sourceSubtotal(order);
+  for(const part of [order,...matches.map(m=>m.o)]){
+    if(sourceSubtotal(part)!==subtotal)return true;
+    const amounts=new Map();
+    for(const i of part.items){
+      const value=allocatedAmount(part,i),code=skuKey(i);
+      if(value===null)return true;
+      amounts.set(code,(amounts.get(code)||0)+Math.round(value*100));
+    }
+    for(const [code,value] of amounts){
+      if(shares.has(code)&&shares.get(code)!==value)return true;
+      shares.set(code,value);
+    }
+  }
+  const sum=[...shares.values()].reduce((a,b)=>a+b,0),total=Math.round(order.original*100);
+  const complete=shares.size===orderCodes(order).size+(order.omittedSkus?.length||0);
+  return complete?sum!==total:Math.abs(sum)>Math.abs(total);
+}
+// Only an intentional split can release part of an order ID. A changed
+// download (different SKU set, payment, status or total) still needs review.
+export function matchSalesOrder(o,history){
+  const matches=history.get(String(o.id).trim())||[];
+  if(!matches.length)return {fresh:o,links:[]};
+  const whole=reason=>({links:matches.map(m=>({...m,incoming:o})),duplicate:matches.length>1,reason});
+  if(!o.omittedSkus&&!matches.some(m=>m.o.omittedSkus))return whole();
+  const basket=order=>JSON.stringify([...orderCodes(order),...(order.omittedSkus||[])].sort());
+  if(matches.some(m=>basket(m.o)!==basket(o)))return whole('貨號組合有變動');
+  if(matches.some(m=>m.o.original!==o.original||m.o.payment!==o.payment||m.o.status!==o.status))
+    return whole('跨團訂單有變動');
+  if(splitAmountsChanged(o,matches))return whole('商品分攤金額有變動');
+  const wanted=orderCodes(o),remaining=new Set(wanted),links=[];
+  let duplicate=false;
+  for(const m of matches){
+    const common=new Set([...orderCodes(m.o)].filter(code=>wanted.has(code)));
+    if(!common.size)continue;
+    for(const code of common)if(!remaining.delete(code))duplicate=true;
+    links.push({...m,o:selectOrder(m.o,common),incoming:selectOrder(o,common)});
+  }
+  return {fresh:selectOrder(o,remaining),links,duplicate};
+}
+export function reviewSalesOrders(orders,batches,exceptId){
+  return compareSalesHistory(orders,salesHistory(batches,exceptId),exceptId!=null);
+}
+function compareSalesHistory(orders,history,compareDraft=false){
   const fresh = [], repeated = [], changed = [];
   for(const o of orders) {
     const id = String(o.id).trim();
-    const matches = history.get(id);
-    if (!matches) { fresh.push(o); continue; }
+    const {fresh:part,links,duplicate,reason}=matchSalesOrder(o,history);
+    if(part)fresh.push(part);
+    if(!links.length)continue;
     const reasons = new Set();
-    const refs = matches.map(({b,o:old}) => {
-      const differences=diffReasons(old,o);
+    const refs = links.map(({b,o:old,incoming}) => {
+      const differences=diffReasons(old,incoming);
       differences.forEach(f=>reasons.add(f));
-      if(exceptId!=null&&!differences.length&&draftAmounts(old)!==draftAmounts(o))reasons.add('商品列計算或修正金額');
+      if(compareDraft&&!differences.length&&draftAmounts(old)!==draftAmounts(incoming))reasons.add('商品列計算或修正金額');
       return {batchId:b.id,name:b.name,row:old.row,amount:old.original,status:old.status,payment:old.payment,
         adjusted:old.items.some(i=>i.override!=null && i.override!=='')};
     });
-    if(matches.length>1)reasons.add('有多筆舊紀錄');
+    if(duplicate)reasons.add('有多筆舊紀錄');
+    if(reason)reasons.add(reason);
     const entry = {id, row:o.row, amount:o.original, status:o.status, payment:o.payment,
-      skus:[...new Set(o.items.map(i=>i.sku))], reasons:[...reasons], refs};
+      skus:[...new Set(links.flatMap(m=>m.incoming.items.map(skuKey)))], reasons:[...reasons], refs};
     (reasons.size ? changed : repeated).push(entry);
   }
   return {fresh,repeated,changed};
 }
+
+// A previous change notice belongs to the saved group it was compared
+// against, not a later import that happens to use the same order ID.
+export function activeSalesChanges(batch,batches){
+  const changes=batch.review?.changed||[];
+  return changes.filter(entry=>!entry.skus?.length||!entry.refs?.length||entry.refs.some(ref=>{
+    const prior=batches.find(b=>b.id===ref.batchId);
+    return !entry.skus.every(s=>prior?.excludedSkus?.includes(normalizeSku(s)));
+  }));
+}
+
+function salesSkuGroups(orders){
+  const groups=new Map();
+  for(const order of orders){
+    for(const code of orderCodes(order)){
+      if(!groups.has(code))groups.set(code,{code,names:new Set(),lines:[],amount:0,pending:0,cancelled:0});
+      const group=groups.get(code),part=selectOrder(order,new Set([code]));
+      for(const i of part.items)if(i.name)group.names.add(i.name);
+      const cancelled=isCancelled(part),{total,pending}=salesTotals([part]);
+      group.lines.push({id:part.id,status:part.status,payment:part.payment,cancelled,total,pending,
+        quantity:part.items.reduce((n,i)=>n+i.quantity,0)});
+      group.amount+=Math.round(total*100);
+      group.pending+=pending;
+      if(cancelled)group.cancelled++;
+    }
+  }
+  return [...groups.values()];
+}
+
+function chooseSalesSkus(orders,name,batches,batch){
+  const groups=salesSkuGroups(orders);
+  if(!groups.length)throw Error('這份檔案沒有可選的商品。');
+  const history=salesHistory(batches,batch?.id),excluded=new Set(batch?.excludedSkus||[]);
+  const cash=n=>n.toLocaleString('zh-TW',{maximumFractionDigits:2})+' 元';
+  const dialog=document.createElement('dialog');
+  dialog.className='order-check sales-sku-picker';
+  dialog.setAttribute('aria-labelledby','sku-picker-title');
+  const options=groups.map(({code,names,lines,amount,pending,cancelled},index)=>`
+    <div class="sku-pick">
+      <input type="checkbox" data-sales-sku="${index}" aria-label="${esc(code)}" ${excluded.has(code)?'':'checked'}>
+      <details>
+        <summary>
+          <span><b>${esc(code)}</b><small>${esc([...names].join('、')||'未提供品名')}</small></span>
+          <span>${lines.length-cancelled} 筆${cancelled?'<small>已取消 '+cancelled+' 筆</small>':''}</span>
+          <span>${cash(amount/100)}${pending?'<small class="sales-warning">待補 '+pending+' 列</small>':''}<small data-sku-new class="sales-warning"></small></span>
+        </summary>
+        <div class="sku-order-lines">${lines.map(l=>`<div>
+          <b>${esc(l.id)}</b><span>${esc(l.status)}／${esc(l.payment)}</span>
+          <span>數量 ${esc(l.quantity)}</span><span>${l.cancelled?'不計入':cash(l.total)+(l.pending?'（待補 '+l.pending+' 列）':'')}</span>
+        </div>`).join('')}</div>
+      </details>
+    </div>`).join('');
+  dialog.innerHTML=`<form method="dialog">
+    <header><h2 id="sku-picker-title">${batch?'調整計入貨號':'選擇匯入貨號'}</h2>
+      <p>${esc(name)}</p>
+      <div class="sku-tools"><span data-sku-count></span>
+        <button type="button" class="secondary-button" data-sku-all>全部勾選</button>
+        <button type="button" class="secondary-button" data-sku-none>全部取消</button>
+      </div>
+    </header>
+    <div class="sku-pick-list">${options}</div>
+    <footer><div aria-live="polite"><div data-sku-summary></div><small class="sales-warning" data-sku-note></small></div>
+      <button value="cancel" class="secondary-button" autofocus>${batch?'取消':'取消匯入'}</button>
+      <button value="apply" data-sales-sku-apply>${batch?'儲存變更':'確認匯入'}</button>
+    </footer></form>`;
+  const checks=[...dialog.querySelectorAll('[data-sales-sku]')],apply=dialog.querySelector('[data-sales-sku-apply]');
+  const selected=()=>new Set(checks.filter(c=>c.checked).map(c=>groups[c.dataset.salesSku].code));
+  let result;
+  function refresh(){
+    const codes=selected(),kept=selectSalesSkus(orders,codes);
+    const review=batch?null:compareSalesHistory(kept,history);
+    const counted=review?review.fresh:kept,{total,pending,skus}=salesTotals(counted);
+    const count=counted.filter(o=>!isCancelled(o)).length;
+    dialog.querySelector('[data-sku-count]').textContent=`已勾選 ${codes.size} / ${groups.length} 團`;
+    dialog.querySelector('[data-sku-summary]').textContent=`${batch?'調整後':'本次新增'} ${count} 筆　合計 ${cash(total)}`;
+    const notes=[];
+    if(pending)notes.push('待補 '+pending+' 列');
+    if(review){
+      const skipped=new Set([...review.repeated,...review.changed].flatMap(row=>row.skus));
+      const added=new Map(skus.map(s=>[s.sku,s.amount]));
+      dialog.querySelectorAll('[data-sku-new]').forEach((note,index)=>{
+        const code=groups[index].code;
+        note.textContent=skipped.has(code)?'本次新增 '+cash(added.get(code)??0):'';
+      });
+      if(review.repeated.length)notes.push('重複 '+review.repeated.length+' 筆');
+      if(review.changed.length)notes.push('待確認 '+review.changed.length+' 筆');
+      apply.disabled=!codes.size;
+      result=review;
+    }else{
+      const removed=groups.map(g=>g.code).filter(s=>!codes.has(s));
+      const restored=[...codes].filter(s=>excluded.has(s));
+      const check=compareSalesHistory(selectSalesSkus(orders,new Set(restored)),history);
+      const conflicts=[...check.repeated,...check.changed];
+      if(conflicts.length)notes.push('其他紀錄已有相同訂單，無法恢復：'+[...new Set(conflicts.flatMap(r=>r.skus))].join('、'));
+      const dropped=removed.filter(s=>!excluded.has(s));
+      apply.disabled=!!conflicts.length||(!dropped.length&&!restored.length);
+      result={removed,dropped,restored,total};
+    }
+    dialog.querySelector('[data-sku-note]').textContent=notes.join(' · ');
+  }
+  dialog.onchange=refresh;
+  const toggle=checked=>{for(const input of checks)input.checked=checked;refresh();};
+  dialog.querySelector('[data-sku-all]').onclick=()=>toggle(true);
+  dialog.querySelector('[data-sku-none]').onclick=()=>toggle(false);
+  refresh();
+  return new Promise(resolve=>{
+    dialog.onclose=()=>{
+      dialog.remove();
+      resolve(dialog.returnValue==='apply'&&!apply.disabled?result:null);
+    };
+    document.body.append(dialog);dialog.showModal();
+  });
+}
+
 function reviewDraft(batch,review,batches){
   const dialog=document.createElement('dialog');
   dialog.className='order-check sales-save-review';
@@ -160,7 +369,7 @@ function reviewDraft(batch,review,batches){
     if(!sources.has(id)){
       const source=batches.find(b=>b.id===id);
       const date=new Date(source.savedAt).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
-      sources.set(id,{source,date,orders:new Map((source.savedOrders??source.orders).map(o=>[String(o.id).trim(),o]))});
+      sources.set(id,{source,date,orders:new Map(activeSalesOrders(source).map(o=>[String(o.id).trim(),o]))});
     }
     return sources.get(id);
   };
@@ -181,7 +390,7 @@ function reviewDraft(batch,review,batches){
     return esc(order.status)+'／'+esc(order.payment)+'　官網 '+number(order.original)+'　'+calculated+items;
   }
   function renderEntry(entry,group){
-    const changed=group==='changed',id=String(entry.id).trim(),order=byId.get(id);
+    const changed=group==='changed',id=String(entry.id).trim(),order=group==='fresh'?entry:selectOrder(byId.get(id),new Set(entry.skus));
     const skus=[...new Set(order.items.map(i=>i.sku))].join('、');
     const reasons=changed?'<strong>'+esc(entry.reasons.join('、'))+'</strong>':'';
     const refs=(entry.refs||[]).map(ref=>{
@@ -250,7 +459,7 @@ function checkImport(review, fileName) {
   const {fresh,repeated,changed}=review;
   if(!repeated.length&&!changed.length) return Promise.resolve(true);
   const dialog=document.createElement('dialog');
-  dialog.className='order-check';
+  dialog.className='order-check sales-import-review';
   dialog.setAttribute('aria-labelledby','order-check-title');
   const group=(label,rows,open)=>rows.length
     ? '<details '+(open?'open':'')+'><summary>'+label+'（'+rows.length+'）</summary>'+rows.map(salesReviewDetails).join('')+'</details>' : '';
@@ -258,7 +467,7 @@ function checkImport(review, fileName) {
   const action=fresh.length?'帶入 '+fresh.length+' 筆新單'+(changed.length?'，保留待確認清單':''):'只保留待確認清單';
   dialog.innerHTML='<form method="dialog"><header><small>銷售計算　／　匯入核對</small><h2 id="order-check-title">這份檔案有算過的訂單</h2><p>'+esc(fileName)+'</p></header>'+
     '<div class="order-counts">'+[['新增',fresh],['重複',repeated],['待確認',changed]].map(([label,items])=>'<div>'+label+'<b>'+items.length+'</b></div>').join('')+'</div>'+
-    '<p>依訂單編號比對已儲存的紀錄。只帶入新訂單，舊單和手動補填金額維持原樣。</p>'+
+    '<p>依訂單編號與貨號核對。同單跨團只新增尚未計入的貨號，舊單和手動補填金額維持原樣。</p>'+
     (changed.length?'<p class="sales-warning">狀態、金額或商品有變動的訂單另列待確認。請核對原始檔後再計獎。</p>':'')+
     group('待確認',changed,true)+group('內容相同',repeated,false)+
     '<footer><button type="submit" class="secondary-button" value="cancel" autofocus>'+(canImport?'取消匯入':'全部重複，關閉')+'</button>'+
@@ -268,18 +477,20 @@ function checkImport(review, fileName) {
     document.body.append(dialog);dialog.showModal();
   });
 }
-function importNote(batch) {
+function importNote(batch,batches) {
   const review=batch?.review;
   if(!review) return '';
-  return '<details class="order-note"><summary>匯入核對　已略過 '+review.repeated.length+' 筆重複，待確認 '+review.changed.length+
-    ' 筆（未計入此檔）</summary>'+review.changed.map(salesReviewDetails).join('')+
+  const changed=activeSalesChanges(batch,batches);
+  return '<details class="order-note"><summary>匯入核對　已略過 '+review.repeated.length+' 筆重複，待確認 '+changed.length+
+    ' 筆（未計入此檔）</summary>'+changed.map(salesReviewDetails).join('')+
+    (review.changed.length>changed.length?'<p>原紀錄已排除 '+(review.changed.length-changed.length)+' 筆，未自動補入本檔。</p>':'')+
     (review.repeated.length ? '<p>已略過的訂單編號　'+review.repeated.map(row=>esc(row.id)).join('、')+'</p>' : '')+'</details>';
 }
 export const splitGroupCodes=value=>[...new Set(String(value||'').split(/[、,，;；\n]+/).map(s=>s.trim()).filter(Boolean))];
 const validDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
 function groupCodes(batch){
   const codes=new Set();
-  for(const o of batch.savedOrders)if(!isCancelled(o))for(const i of o.items){
+  for(const o of activeSalesOrders(batch))if(!isCancelled(o))for(const i of o.items){
     const sku=String(i.sku??'').trim();
     if(sku&&sku!=='未提供貨號')codes.add(sku);
   }
@@ -472,20 +683,21 @@ export function initSalesCalculation({onBatchesChange,onChange,getStore=()=>loca
     }else return;
     postingChanged(box,batch);
   });
-  const filtered=()=>current()?.orders.filter(o=>!isCancelled(o))||[];
+  const editorOrders=()=>current()?activeSalesOrders(current(),false):[];
+  const filtered=()=>editorOrders().filter(o=>!isCancelled(o));
   function render(){
     root.querySelector('[data-sales-editor]').hidden=!editorOpen||!current();
     root.querySelector('[data-sales-history]').innerHTML='<option value="">選擇紀錄</option>'+batches.map(b=>`<option value="${esc(b.id)}" ${b.id===active?'selected':''}>${b.savedAt?'已儲存':'草稿'}｜${esc(b.name)} — ${esc(b.created)}</option>`).join('');
     const rows=filtered(), stats=salesTotals(rows), total=stats.total;
-    const cancelled=current()?.orders.filter(isCancelled).length||0;
+    const cancelled=editorOrders().filter(isCancelled).length;
     const legacy=rows.some(o=>o.items.some(i=>typeof i.price!=='number'));
-    const differences=rows.filter(o=>o.payment==='已付款'&&o.items.every(i=>typeof i.price==='number')&&Math.abs(o.items.reduce((n,i)=>n+i.price*i.quantity,0)-o.original)>0.005);
+    const differences=rows.filter(o=>o.payment==='已付款'&&Math.abs(orderDifference(o))>0.005);
     const expanded=root.querySelector('[data-sales-skus]')?.open||false;
     root.querySelector('[data-sales-summary]').innerHTML=`<div class="sales-total"><span>該表商品合計${stats.pending?'（待補填未計入）':''}</span><strong>${total.toLocaleString('zh-TW')}</strong></div><p>保留訂單 ${rows.length} 筆　已取消 ${cancelled} 筆　未付款 ${rows.filter(o=>o.payment==='未付款').length} 筆　待補填商品 ${stats.pending} 列</p>${legacy?'<p class="sales-warning">舊版紀錄缺少商品價格與顧客資料，請重新匯入原始 Excel。舊版訂單修正金額保留在備註提示，需按商品列重新分配。</p>':''}<details data-sales-skus ${expanded?'open':''}><summary>展開各貨號金額（${stats.skus.length} 種）</summary>${skuSummary(stats)}</details><p>已付款商品原價加總與官網訂單金額不同：${differences.length} 筆${differences.length?'（請核對下方差額）':''}</p>`;
-    if(current()?.review) root.querySelector('[data-sales-summary]').insertAdjacentHTML('afterbegin',importNote(current()));
+    if(current()?.review) root.querySelector('[data-sales-summary]').insertAdjacentHTML('afterbegin',importNote(current(),batches));
     const unpaidOnly=root.querySelector('[data-sales-unpaid]').checked;
     root.querySelector('[data-sales-items]').innerHTML=rows.filter(o=>!unpaidOnly||needsSalesReview(o)).flatMap(o=>o.items.map(i=>{
-      const amount=itemAmount(o,i),diff=o.items.every(i=>typeof i.price==='number')?o.items.reduce((n,i)=>n+i.price*i.quantity,0)-o.original:null;
+      const amount=itemAmount(o,i),diff=orderDifference(o);
       const field=(label,value)=>`<div class="sales-item-field"><span>${label}</span><div>${esc(value)}</div></div>`;
       return `<article class="sales-item-card ${o.original===0?'sales-zero':''}">
         <header><strong>${esc(i.sku)} · ${esc(i.spec)}</strong><span>${esc(o.status)}／${esc(o.payment)}</span></header>
@@ -506,12 +718,17 @@ export function initSalesCalculation({onBatchesChange,onChange,getStore=()=>loca
     root.querySelector('[data-sales-editor-title]').textContent=editorOpen&&current()?.savedAt?'銷售計算控台｜修改紀錄':'銷售計算控台';
     root.querySelector('[data-sales-save]').textContent=current()?.savedAt?'儲存修改':'儲存紀錄';
     root.querySelector('[data-sales-records]').innerHTML=batches.filter(b=>b.savedAt).slice().reverse().map(b=>{
-      const s=salesTotals(b.savedOrders);
+      const s=salesTotals(activeSalesOrders(b));
       return `<article class="sales-item-card"><header><strong>${esc(b.name)}</strong><span>${esc(new Date(b.savedAt).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}))}</span></header><p>已儲存合計：<strong>${s.total.toLocaleString('zh-TW')}</strong>　貨號 ${s.skus.length} 種　待補填 ${s.pending} 列${b.modifiedSinceSave?'　另有未儲存修改':''}</p><div class="sales-record-actions"><button type="button" class="secondary-button" data-sales-record-view="${esc(b.id)}">查看明細</button><button type="button" data-sales-record-edit="${esc(b.id)}">修改</button><button type="button" class="secondary-button" data-sales-record-delete="${esc(b.id)}">刪除</button><button type="button" class="secondary-button" data-sales-record-rename="${esc(b.id)}">修改名稱</button></div></article>`;
     }).join('')||'<p>尚無已儲存紀錄。填寫完成後按上方「儲存紀錄」。</p>';
     for(const button of root.querySelectorAll('[data-sales-record-view]')){
       const batch=batches.find(b=>b.id===button.dataset.salesRecordView);
-      if(batch?.review) button.parentElement.insertAdjacentHTML('beforebegin',importNote(batch));
+      if(batch?.review) button.parentElement.insertAdjacentHTML('beforebegin',importNote(batch,batches));
+      if(batch?.savedOrders.length){
+        button.insertAdjacentHTML('afterend',`<button type="button" class="secondary-button" data-sales-record-skus="${esc(batch.id)}">調整貨號</button>`);
+        if(batch.excludedSkus?.length)button.parentElement.insertAdjacentHTML('beforebegin',
+          '<p class="sales-warning">已排除：'+esc(batch.excludedSkus.join('、'))+'</p>');
+      }
       if(batch?.sourceDraftId&&batches.some(b=>b.id===batch.sourceDraftId&&!b.savedAt)){
         button.parentElement.insertAdjacentHTML('beforeend','<button type="button" class="secondary-button" data-sales-record-edit="'+esc(batch.sourceDraftId)+'">查看原草稿</button>');
       }
@@ -546,11 +763,12 @@ export function initSalesCalculation({onBatchesChange,onChange,getStore=()=>loca
         if(stored)status.textContent='已還原草稿金額，請核對後按「儲存紀錄」。';
         return;
       }
-      const review=reviewSalesOrders(orders,batches);
-      if(!await checkImport(review,file.name)){
+      const review=await chooseSalesSkus(orders,file.name,batches);
+      if(token!==session||window.longbroReadOnlyMode)return;
+      if(!review||!await checkImport(review,file.name)){
         status.textContent='未匯入新資料，原有紀錄不變。';return;
       }
-      if(token!==session)return;
+      if(token!==session||window.longbroReadOnlyMode)return;
       const id=crypto.randomUUID();
       const batch={id,name:file.name,sheet:sheetName,created:new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}),orders:review.fresh};
       if(review.repeated.length||review.changed.length) {
@@ -644,6 +862,33 @@ export function initSalesCalculation({onBatchesChange,onChange,getStore=()=>loca
     root.querySelector('.sales-record-panel').scrollIntoView({behavior:'smooth',block:'start'});
   });
   root.addEventListener('click',async event=>{
+    const adjust=event.target.closest('[data-sales-record-skus]');
+    if(adjust){
+      const batch=batches.find(b=>b.id===adjust.dataset.salesRecordSkus),token=session;
+      if(!batch?.savedAt||window.longbroReadOnlyMode)return;
+      const selection=await chooseSalesSkus(batch.savedOrders,batch.name,batches,batch);
+      if(!selection||token!==session||window.longbroReadOnlyMode)return;
+      const {removed,dropped,restored,total}=selection;
+      const manual=selectSalesSkus(batch.savedOrders,new Set(dropped)).filter(o=>!isCancelled(o))
+        .flatMap(o=>o.items).filter(i=>i.override!=null&&i.override!=='').length;
+      const before=salesTotals(activeSalesOrders(batch)).total;
+      const message=['確認調整「'+batch.name+'」？',dropped.length?'排除：'+dropped.join('、'):'',
+        restored.length?'恢復：'+restored.join('、'):'',
+        '合計：'+before.toLocaleString('zh-TW')+' → '+total.toLocaleString('zh-TW')+' 元',
+        manual?manual+' 列手填金額會留在原紀錄，重新匯入需再核對。':'',
+        '保留原始訂單，不會變更已入帳的收入。'];
+      if(!window.confirm(message.filter(Boolean).join('\n')))return;
+      const previous=batch.excludedSkus;
+      batch.excludedSkus=removed;
+      if(!await save(batch,{keepEdits:false})){
+        batch.excludedSkus=previous;
+        if(token===session)window.alert(status.textContent);
+        return;
+      }
+      closeDetail();render();
+      status.textContent='已更新計入貨號，合計 '+total.toLocaleString('zh-TW')+' 元。';
+      return;
+    }
     const rename=event.target.closest('[data-sales-record-rename]');
     if(rename){
       const batch=batches.find(b=>b.id===rename.dataset.salesRecordRename);if(!batch)return;
@@ -680,14 +925,14 @@ export function initSalesCalculation({onBatchesChange,onChange,getStore=()=>loca
     const view=event.target.closest('[data-sales-record-view]');if(!view)return;
     if(viewedId===view.dataset.salesRecordView){closeDetail();return;}
     const batch=batches.find(b=>b.id===view.dataset.salesRecordView);if(!batch)return;
-    const s=salesTotals(batch.savedOrders);
+    const visibleOrders=activeSalesOrders(batch),s=salesTotals(visibleOrders);
     viewedId=batch.id;
     const line=(label,value)=>`<div class="sales-item-field"><span>${label}</span><div>${esc(value)}</div></div>`;
-    detail.innerHTML=`<div class="panel-heading"><h3>${esc(batch.name)}｜已儲存明細</h3><button class="secondary-button" type="button" data-sales-detail-close>收起明細</button></div><p>合計 ${s.total.toLocaleString('zh-TW')}　待補填 ${s.pending} 列</p>${skuSummary(s)}<div class="sales-item-list">${batch.savedOrders.filter(o=>!isCancelled(o)).flatMap(o=>o.items.map(i=>`<article class="sales-item-card" data-detail-order="${esc(o.id)}"><header><strong>${esc(i.sku)} · ${esc(i.spec)}</strong><span>${esc(o.payment)}</span></header><p>${esc(i.name)}</p><div class="sales-item-grid">${line('訂單編號',o.id)}${line('顧客姓名',o.customer??'待重新匯入')}${line('團拆暱稱',o.nickname??'待重新匯入')}${line('商品價格',i.price??'待重新匯入')}${line('數量',i.quantity)}${line('官網分攤金額（本列）',allocatedAmount(o,i)??'待補填')}${line('官網總額（整張，僅供核對）',o.original)}${line('本列修正後金額',i.override??'')}${line('本列計算金額',itemAmount(o,i)??'待補填')}${line('來源列',i.row)}</div></article>`)).join('')}</div>`;
+    detail.innerHTML=`<div class="panel-heading"><h3>${esc(batch.name)}｜已儲存明細</h3><button class="secondary-button" type="button" data-sales-detail-close>收起明細</button></div><p>合計 ${s.total.toLocaleString('zh-TW')}　待補填 ${s.pending} 列</p>${skuSummary(s)}<div class="sales-item-list">${visibleOrders.filter(o=>!isCancelled(o)).flatMap(o=>o.items.map(i=>`<article class="sales-item-card" data-detail-order="${esc(o.id)}"><header><strong>${esc(i.sku)} · ${esc(i.spec)}</strong><span>${esc(o.payment)}</span></header><p>${esc(i.name)}</p><div class="sales-item-grid">${line('訂單編號',o.id)}${line('顧客姓名',o.customer??'待重新匯入')}${line('團拆暱稱',o.nickname??'待重新匯入')}${line('商品價格',i.price??'待重新匯入')}${line('數量',i.quantity)}${line('官網分攤金額（本列）',allocatedAmount(o,i)??'待補填')}${line('官網總額（整張，僅供核對）',o.original)}${line('本列修正後金額',i.override??'')}${line('本列計算金額',itemAmount(o,i)??'待補填')}${line('來源列',i.row)}</div></article>`)).join('')}</div>`;
     view.closest('article').after(detail);detail.hidden=false;syncDetailButtons();
   });
   root.querySelector('[data-sales-copy]').addEventListener('click',async()=>{
-    try{await navigator.clipboard.writeText(String(filtered().reduce((n,o)=>n+effectiveAmount(o),0)));status.textContent='已複製計算總額。';}catch{status.textContent='複製失敗，請手動複製上方總額。';}
+    try{await navigator.clipboard.writeText(String(salesTotals(filtered()).total));status.textContent='已複製計算總額。';}catch{status.textContent='複製失敗，請手動複製上方總額。';}
   });
   root.querySelector('[data-sales-export]').addEventListener('click',()=>{
     try{
@@ -697,20 +942,20 @@ export function initSalesCalculation({onBatchesChange,onChange,getStore=()=>loca
       const head=['訂單編號','訂單狀態','付款狀態','商品貨號','商品名稱','商品規格','商品價格','數量','顧客姓名','團拆暱稱','官網訂單總金額（不可按商品列加總）','本列修正後金額','本列計算金額','收款日期','收款方式','原因／備註','來源列號'];
       const detail=(o,i)=>[o.id,o.status,o.payment,i.sku,i.name,i.spec,i.price??'',i.quantity,o.customer??'',o.nickname??'',o.original,i.override===''||i.override===undefined?'':Number(i.override),itemAmount(o,i)??'待補填',o.date,o.method,o.note,i.row];
       const add=(name,data)=>{const s=X.utils.aoa_to_sheet(data);s['!cols']=data[0].map(()=>({wch:24}));for(const cell of Object.values(s))if(cell?.t==='n')cell.z='#,##0;[Red](#,##0);-';X.utils.book_append_sheet(wb,s,name);};
-      add('統計摘要',[['項目','內容'],['紀錄名稱',current().name],['商品計算合計',stats.total],['待補填商品列',stats.pending],['保留訂單數',rows.length],['剔除已取消',current().orders.length-rows.length],['來源檔案',current().sourceName||current().name],['來源工作表',current().sheet],['金額規則','商品列修正優先；已付款按價格×數量比例分攤官網總額；未付款或官網零元待補填']]);
+      add('統計摘要',[['項目','內容'],['紀錄名稱',current().name],['商品計算合計',stats.total],['待補填商品列',stats.pending],['保留訂單數',rows.length],['剔除已取消',editorOrders().filter(isCancelled).length],['來源檔案',current().sourceName||current().name],['來源工作表',current().sheet],['金額規則','商品列修正優先；已付款按價格×數量比例分攤官網總額；未付款或官網零元待補填']]);
       add('貨號統計',[['品名','貨號','商品合計','待補填列數'],...stats.skus.map(s=>[s.names.join('；'),s.sku,s.amount,s.pending])]);
       if(current().postings?.length){
         const known=new Set(groupCodes(current()));
         add('入帳標記',[['實際入帳日','團號','貨號核對','來源檔案','來源工作表'],...current().postings.flatMap(r=>r.codes.map(code=>[r.date,code,known.has(code)?'本份有此貨號':'待核對',current().sourceName||current().name,current().sheet]))]);
       }
-      add('訂單明細',[['訂單編號','付款狀態','官網訂單總金額','商品計算合計','待補填列數','商品原價與官網金額差額','舊版訂單修正金額（未分配）'],...rows.map(o=>[o.id,o.payment,o.original,effectiveAmount(o),o.items.filter(i=>itemAmount(o,i)===null).length,o.items.every(i=>typeof i.price==='number')?o.items.reduce((n,i)=>n+i.price*i.quantity,0)-o.original:'待重新匯入',o.override])]);
+      add('訂單明細',[['訂單編號','付款狀態','官網訂單總金額','商品計算合計','待補填列數','商品原價與官網金額差額','舊版訂單修正金額（未分配）'],...rows.map(o=>[o.id,o.payment,o.original,effectiveAmount(o),o.items.filter(i=>itemAmount(o,i)===null).length,orderDifference(o)??'待重新匯入',o.override])]);
       add('待補填明細',[head,...rows.filter(needsSalesReview).flatMap(o=>o.items.map(i=>detail(o,i)))]);
       add('商品明細',[head,...rows.flatMap(o=>o.items.map(i=>detail(o,i)))]);
       X.writeFile(wb,`銷售計算_${Date.now()}.xlsx`);status.textContent='已匯出，未新增收入紀錄。';
     }catch(error){status.textContent='匯出失敗：'+error.message;}
   });
   function reloadSaved(initial=false){
-    document.querySelector('dialog.sales-save-review[open]')?.close();
+    document.querySelector('dialog.sales-save-review[open],dialog.sales-sku-picker[open],dialog.sales-import-review[open]')?.close();
     const store=getStore();
     const records=readBatches(store?.getItem(STORE));
     session++;pendingWrites=0;root.inert=false;

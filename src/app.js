@@ -1,8 +1,8 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
-import { initSalesCalculation } from "./sales-calculation.js?v=20261224-review";
-import { initBonusTrial } from "./sales-bonus.js?v=20261224-review";
-import { initSalesTransfer } from "./sales-transfer.js?v=20261224-storage";
-import { initSalesCloud } from "./sales-cloud.js?v=20261224-storage";
+import { initSalesCalculation } from "./sales-calculation.js?v=20261225-sales-sku";
+import { initBonusTrial } from "./sales-bonus.js?v=20261225-sales-sku";
+import { initSalesTransfer } from "./sales-transfer.js?v=20261225-sales-sku";
+import { initSalesCloud } from "./sales-cloud.js?v=20261225-sales-sku";
 import { openSalesStore, storageFailure } from "./sales-store.js?v=20261224-storage";
 import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";

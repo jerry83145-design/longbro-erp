@@ -1,4 +1,4 @@
-import {validOrders,validateSnapshot} from './sales-transfer.js?v=20261224-storage';
+import {validOrders,validateSnapshot} from './sales-transfer.js?v=20261225-sales-sku';
 import {salesKey as SALES,trialKey,trackingKey,writeEntries,storageFailure} from './sales-store.js?v=20261224-storage';
 
 const chunkSize=700000, maxParts=12;

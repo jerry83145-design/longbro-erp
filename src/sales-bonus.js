@@ -1,4 +1,5 @@
-import { itemAmount, isCancelled, needsSalesReview, salesTotals, diffReasons, readSalesFile } from './sales-calculation.js?v=20261224-review';
+import { itemAmount, isCancelled, needsSalesReview, salesTotals, diffReasons, readSalesFile,
+  activeSalesOrders, activeSalesChanges, salesHistory, matchSalesOrder } from './sales-calculation.js?v=20261225-sales-sku';
 import {trialKey as uidKey,writeEntries,storageFailure} from './sales-store.js?v=20261224-storage';
 
 const months = ['2026-12','2027-01','2027-02'];
@@ -8,7 +9,6 @@ const esc = value => String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'
 const amount = value => value==null ? '待確認' : value.toLocaleString('zh-TW',{maximumFractionDigits:2});
 const validDay = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && date>='2026-12-01' && date<='2027-02-28'
   && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date;
-const saved = b => b.savedOrders ?? b.orders;
 const skuText = item => String(item.sku??'').trim();
 const cents = n => Math.round(n*100);
 const readAmount = value => {
@@ -50,21 +50,20 @@ function checkGroup(row,entry,held) {
 // Use the same saved snapshot and per-item allocation as the sales page.
 // This is a reference total, not evidence of a bank deposit.
 export function salesSourceSummary(batch) {
-  const stats=salesTotals(saved(batch));
+  const stats=salesTotals(activeSalesOrders(batch));
   const skus=stats.skus.map(row=>({
     sku:String(row.sku).trim() || '未提供貨號', amount:row.amount, pending:row.pending
   }));
   return {total:stats.total, pending:stats.pending, skus};
 }
 
-function sourceCard(batch,stats) {
+function sourceCard(batch,stats,changes) {
   const amounts=stats.skus.map(({sku,amount:value,pending})=>{
     const missing=sku==='未提供貨號';
     const warning=missing?'缺貨號，待確認':pending?'待補 '+pending+' 列':'';
     return '<span class="bonus-source-item"><b>'+esc(sku)+'</b> '+amount(value)+' 元'+
       (warning?' <small class="sales-warning">'+warning+'</small>':'')+'</span>';
   }).join('');
-  const changes=batch.review?.changed?.length||0;
   return '<div class="bonus-source-card">'+
     '<span class="bonus-source-body"><span class="bonus-source-name"><b>'+esc(batch.name)+'</b>'+
     '<span>訂單合計 '+amount(stats.total)+' 元</span></span>'+
@@ -116,7 +115,7 @@ export function useFinalFile(config,file,skus) {
 // A manual receipt replaces one otherwise unpriced line. Its identity does not
 // depend on the download date or Excel row, and the complete order must match.
 const receiptBasis = o => key(o.status,o.payment,o.original,o.items.map(lineFacts).sort());
-function receiptFor(config,order,old,dailyBatch){
+function receiptFor(config,order,bySku){
   const ref=key(String(order.id).trim());
   const record=config.receipts?.[ref], basis=receiptBasis(order);
   if(record&&record.basis!==basis)return {ref,stale:true};
@@ -125,6 +124,7 @@ function receiptFor(config,order,old,dailyBatch){
   const lines=order.items.map(i=>{
     const facts=lineFacts(i), n=occurrences.get(facts)||0;
     occurrences.set(facts,n+1);
+    const {o:old,b:dailyBatch}=bySku.get(skuText(i))||{};
     const lineRef=key(facts,n), dailyItem=matchingDailyLine(order,i,old);
     const manual=record?.entries?.[lineRef]??'';
     const daily=manuallyFilled(dailyItem)?String(dailyItem.override):'';
@@ -167,21 +167,28 @@ function compareOrder(older,current) {
   return '';
 }
 
+function dailyMatch(order,history){
+  const {links,duplicate,reason}=matchSalesOrder(order,history);
+  const bySku=new Map();
+  let issue=duplicate?'每日紀錄有多筆相同訂單':reason;
+  for(const link of links){
+    issue=issue||compareOrder(link.o,link.incoming);
+    for(const sku of orderSkus(link.o))bySku.set(sku,link);
+  }
+  return {bySku,issue};
+}
+
 export function trialBySku(batches, config, month) {
   const finals=config.finals||[];
-  const daily=new Map(), changed=new Map(), live=new Map(), owners=new Map();
+  const daily=salesHistory(batches), changed=new Map(), live=new Map(), owners=new Map();
   const pending=[], slots=new Map(), groups=new Map(), receipts=[], staleReceipts=[], postingDays=new Map();
   for(const b of batches.filter(b=>b.savedAt)){
     for(const entry of b.postings||[])for(const code of entry.codes){
+      if(b.excludedSkus?.includes(code))continue;
       if(!postingDays.has(code))postingDays.set(code,new Set());
       postingDays.get(code).add(entry.date);
     }
-    for(const order of saved(b)){
-      const id=String(order.id).trim();
-      if(!daily.has(id))daily.set(id,[]);
-      daily.get(id).push({b,order});
-    }
-    for(const diff of b.review?.changed||[])changed.set(String(diff.id).trim(),diff);
+    for(const diff of activeSalesChanges(b,batches))changed.set(String(diff.id).trim(),diff);
   }
   for(const file of finals){
     for(const sku of file.skus)owners.set(sku,file);
@@ -205,22 +212,22 @@ export function trialBySku(batches, config, month) {
   // reduce the group. Missing orders never become extra sales.
   const exportedIds=new Map(finals.map(f=>[f,new Set(f.orders.map(o=>String(o.id).trim()))]));
   for(const [id,matches] of daily){
-    for(const {b,order} of matches){
+    for(const {b,o:order} of matches){
       if(isCancelled(order))continue;
       const missing=orderSkus(order).filter(s=>owners.has(s)&&!exportedIds.get(owners.get(s)).has(id));
       if(missing.length&&!live.has(id))hold(order,b,missing,'每日有這筆，完整檔未找到，請核對貨號及下載範圍');
     }
   }
   for(const [id,{order:o,file,conflict,sources,codes}] of live){
-    const skus=orderSkus(o), matches=daily.get(id)||[], old=matches[0]?.order;
-    const related=[...codes,...matches.flatMap(m=>orderSkus(m.order))];
+    const skus=orderSkus(o),{bySku,issue}=dailyMatch(o,daily);
+    const related=[...codes,...bySku.keys()];
     const pause=reason=>hold(o,file,related,reason);
-    const receipt=receiptFor(config,o,old,matches[0]?.b);
+    const receipt=receiptFor(config,o,bySku);
     if(receipt?.stale){
       staleReceipts.push({ref:receipt.ref,id:o.id});
       pause('這筆曾手填實收，完整檔內容已變動，請先核對');continue;
     }
-    let reason=conflict||(!id?'缺訂單編號':matches.length>1?'每日紀錄有多筆相同訂單':old?compareOrder(old,o):'');
+    let reason=conflict||(!id?'缺訂單編號':issue);
     if(changed.has(id))reason=reason||'每日匯入曾有舊單變動';
     if(reason){pause(reason);continue;}
     if(isCancelled(o))continue;
@@ -250,14 +257,14 @@ export function trialBySku(batches, config, month) {
       if(!source)continue;
       const row=groups.get(ref)||{ref,date,sku,sales:0,lines:[]};
       const sourceOrder=sources.get(source);
-      const sourceReceipt=sourceOrder===o?receipt:receiptFor(config,sourceOrder,old,matches[0]?.b);
+      const sourceReceipt=sourceOrder===o?receipt:receiptFor(config,sourceOrder,bySku);
       for(const [index,i] of sourceOrder.items.entries()){
         if(skuText(i)!==sku)continue;
         const line=sourceReceipt?.lines[index];
         const value=line?line.amount:itemAmount(sourceOrder,i);
         const origin=line?(line.manual!==''?'開團手填':'每日手填'):'官網分攤';
         row.sales+=cents(value);
-        row.lines.push({id,file:source.name,sheet:source.sheet,row:i.row,amount:value,matched:!!old,
+        row.lines.push({id,file:source.name,sheet:source.sheet,row:i.row,amount:value,matched:bySku.has(sku),
           name:i.name,spec:i.spec,quantity:i.quantity,price:i.price,origin});
       }
       groups.set(ref,row);
@@ -408,19 +415,19 @@ function editReceipts(lines,commit){
 function chooseGroups(file,config,batches){
   const codes=allSkus(file);
   if(!codes.some(readableSku))throw Error('完整檔缺少可用的貨號，請核對原始訂單。');
-  const old=new Map();
-  for(const b of batches.filter(b=>b.savedAt))for(const o of saved(b))old.set(String(o.id).trim(),o);
+  const history=salesHistory(batches);
+  const matches=new Map(file.orders.map(o=>[o,dailyMatch(o,history)]));
   const known=new Set((config.finals||[]).flatMap(f=>f.skus));
   const options=codes.map((sku,i)=>{
     const orders=file.orders.filter(o=>orderSkus(o).includes(sku));
     const names=new Set(orders.flatMap(o=>o.items.filter(t=>skuText(t)===sku).map(t=>t.name)));
-    const repeated=orders.filter(o=>old.has(o.id));
-    const changed=repeated.filter(o=>compareOrder(old.get(o.id),o));
+    const repeated=orders.filter(o=>matches.get(o).bySku.has(sku));
+    const changed=orders.filter(o=>matches.get(o).issue);
     let manualCount=0;
     const items=orders.filter(o=>!isCancelled(o)).flatMap(o=>{
-      const prior=old.get(o.id);
-      if(prior&&compareOrder(prior,o))return [null];
-      const rec=receiptFor(config,o,prior);
+      const {bySku,issue}=matches.get(o);
+      if(issue)return [null];
+      const rec=receiptFor(config,o,bySku);
       if(rec?.stale)return [null];
       return o.items.flatMap((t,j)=>{
         if(skuText(t)!==sku)return [];
@@ -435,7 +442,7 @@ function chooseGroups(file,config,batches){
       <small>${esc([...names].join('、'))}</small>
       <small>共 ${orders.length} 筆　每日已存 ${repeated.length} 筆　僅完整檔 ${orders.length-repeated.length} 筆</small>
       ${manualCount?`<small>0 元或未付款共 ${manualCount} 列，帶入後可補實收。</small>`:''}
-      ${changed.length?`<small class="sales-warning">${changed.length} 筆有差異。${esc(compareOrder(old.get(changed[0].id),changed[0]))}</small>`:''}
+      ${changed.length?`<small class="sales-warning">${changed.length} 筆有差異。${esc(matches.get(changed[0]).issue)}</small>`:''}
       ${names.size>1?'<small class="sales-warning">同貨號有不同品名，請檢查是否誤植。</small>':''}
       ${known.has(sku)?'<small class="sales-warning">已帶入過，勾選會更新這團的試算來源，不會累加。</small>':''}
       </span></label>`;
@@ -460,9 +467,12 @@ export function initBonusTrial(root,{onChange,getStore=()=>localStorage}={}) {
   let pending=0,committed;
   const summaries=new WeakMap();
   const summaryFor=batch=>{
-    const orders=saved(batch);
-    if(!summaries.has(orders))summaries.set(orders,salesSourceSummary(batch));
-    return summaries.get(orders);
+    const orders=batch.savedOrders??batch.orders;
+    const cached=summaries.get(orders);
+    if(cached&&cached.excluded===batch.excludedSkus)return cached.stats;
+    const stats=salesSourceSummary(batch);
+    summaries.set(orders,{excluded:batch.excludedSkus,stats});
+    return stats;
   };
   const content=root.querySelector('[data-bonus-content]');
   const message=root.querySelector('[data-bonus-status]');
@@ -524,7 +534,7 @@ export function initBonusTrial(root,{onChange,getStore=()=>localStorage}={}) {
     <details data-sources ${open?'open':''}><summary>查詢每日銷售紀錄（${sources.length} 份）</summary>
       ${sources.length?`<p>系統依訂單編號核對所有已儲存紀錄，收入備註可留白。每日金額不會再加進整團銷售額。</p>
       <label class="bonus-source-find">查找銷售紀錄<input type="search" data-source-filter placeholder="貨號或檔名" value="${esc(previousFilter)}"><small data-source-count aria-live="polite"></small></label>`:''}
-      <div class="bonus-sources">${sources.map(b=>sourceCard(b,summaryFor(b))).join('')||'尚無每日紀錄可供比對。'}</div></details>
+      <div class="bonus-sources">${sources.map(b=>sourceCard(b,summaryFor(b),activeSalesChanges(b,batches).length)).join('')||'尚無每日紀錄可供比對。'}</div></details>
     ${chosen?`<div class="bonus-totals">${[['已核對毛利（'+result.confirmedCount+' 團）',gross],['超過 50 萬部分',excess],['四職位預估獎金',total]].map(([t,v])=>`<div>${t}<b>${amount(v)}</b></div>`).join('')}</div>
     ${result.hasIssues?'<p class="sales-warning">本月僅計入已核對的團。關聯訂單待確認時，該團暫不計獎。負毛利按原額試算，發放前需核對。</p>':''}
     ${pending.length?`<details class="order-note"><summary>待確認訂單（${pending.length} 筆，含未歸月）</summary>${pending.map(p=>`<div class="order-diff"><b>${esc(p.id)}</b>　${esc(p.skus.join('、'))}<strong>${esc(p.reason)}</strong><div>${esc(p.file)}　${esc(p.sheet)} 第 ${esc(p.row)} 列</div></div>`).join('')}</details>`:''}

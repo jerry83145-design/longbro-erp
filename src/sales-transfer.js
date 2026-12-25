@@ -14,9 +14,12 @@ export function salesSnapshot(store,uid,includeBonus=true){
   const draft=includeBonus?JSON.parse(store.getItem(bonusKey(uid))??'null'):null;
   return {format:'parahood-sales-1',uid,sales,bonus:draft};
 }
+const validCodes=codes=>Array.isArray(codes)&&codes.every(s=>typeof s==='string'&&s.trim());
 export function validOrders(orders){
   return Array.isArray(orders)&&orders.every(o=>typeof o.id==='string'&&Number.isFinite(o.original)&&
-    Array.isArray(o.items)&&o.items.every(i=>Number.isSafeInteger(i.row)&&i.row>0&&typeof i.sku==='string'));
+    (o.omittedSkus==null||validCodes(o.omittedSkus))&&(o.sourceSubtotal==null||Number.isFinite(o.sourceSubtotal))&&
+    Array.isArray(o.items)&&o.items.every(i=>Number.isSafeInteger(i.row)&&i.row>0&&typeof i.sku==='string'&&
+      (o.omittedSkus?.length?i.sourceAmount===null||Number.isFinite(i.sourceAmount):!Object.hasOwn(i,'sourceAmount'))));
 }
 export function validateSnapshot(source,uid){
   if(!source||source.format!=='parahood-sales-1'||!uid||source.uid!==uid)
@@ -24,6 +27,7 @@ export function validateSnapshot(source,uid){
   const {sales,bonus}=source;
   if(!Array.isArray(sales)||new Set(sales.map(b=>b.id)).size!==sales.length||
     sales.some(b=>!b.savedAt||typeof b.id!=='string'||typeof b.name!=='string'||!validOrders(b.savedOrders)||
+      (b.excludedSkus!=null&&!validCodes(b.excludedSkus))||
       (b.postings!=null&&(!Array.isArray(b.postings)||b.postings.some(r=>typeof r.date!=='string'||!Array.isArray(r.codes)||r.codes.some(c=>typeof c!=='string'))))||
       (b.review&&(!Array.isArray(b.review.changed)||!Array.isArray(b.review.repeated)))))
     throw Error('銷售資料格式不完整，已停止匯入。');

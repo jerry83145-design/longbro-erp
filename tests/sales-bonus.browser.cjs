@@ -40,7 +40,11 @@ const out=process.env.BONUS_PREVIEWS;
   const heads=['訂單編號','訂單狀態','付款狀態','商品貨號','訂單總金額','商品價格','購買數量','商品名稱','商品規格','顧客姓名','團拆暱稱(會顯示在直播表單上)'];
   const row=(id,sku,n,status='已成立')=>[id,status,'已付款',sku,n,n,1,'商品'+sku,'隊名','顧客資料','暱稱'];
   const a=row('0001','A',800000),b=row('0002','B',200000),c=row('0003','C',400000);
-  const upload=async(name,rows)=>page.locator('[data-sales-file]').setInputFiles({name,mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(JSON.stringify([heads,...rows]))});
+  const upload=async(name,rows)=>{
+    await page.locator('[data-sales-file]').setInputFiles({name,mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(JSON.stringify([heads,...rows]))});
+    await page.click('[data-sales-sku-apply]');
+    await page.waitForSelector('.sales-sku-picker',{state:'detached'});
+  };
   const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('longbroSalesCalculation:v1')));
   const photo=async name=>{if(out)await page.screenshot({path:path.join(out,name+'.png')});};
   await upload('12月15日.xlsx',[a,b]);await page.click('[data-sales-save]');
