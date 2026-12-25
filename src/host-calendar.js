@@ -23,21 +23,38 @@ export function parseCodes(raw) {
 }
 
 export function decodeDay(snap) {
-  if (!snap.exists()) return {date:snap.id, codes:[], revision:''};
+  const [date,host]=snap.id.split('~');
+  const slot={date,host,id:snap.id};
+  if (!snap.exists()) return {...slot,codes:[],revision:''};
   const data=snap.data();
   const revision=data.updatedAt.seconds+'.'+data.updatedAt.nanoseconds;
   try {
-    return {date:snap.id, codes:parseCodes(data.codes), revision};
+    return {...slot,codes:parseCodes(data.codes), revision};
   } catch {
-    return {date:snap.id, codes:[], revision, invalid:true};
+    return {...slot,codes:[], revision, invalid:true};
   }
 }
 
-// One document per account and day. Do not let an older tab overwrite another edit.
-export async function submitDay(api,db,email,date,raw,revision,active) {
+export const calendarId=(date,host)=>host?date+'~'+host:date;
+
+export function marginSummary(totals,month){
+  const valid=new Set(daysInMonth(month));
+  let cents=0;
+  const dates=Object.keys(totals).sort();
+  for(const date of dates){
+    const n=totals[date];
+    if(!valid.has(date)||!Number.isFinite(n)||!Number.isSafeInteger(Math.round(n*100)))
+      throw Error('毛利合計資料不完整，請重新核對。');
+    cents+=Math.round(n*100);
+  }
+  return {dates,total:cents/100};
+}
+
+// Separate slots allow two presenters to save the same date independently.
+export async function submitDay(api,db,email,date,raw,revision,active,host='') {
   if (!daysInMonth(date.slice(0,7)).includes(date) || date>taipeiDay()) throw Error('請選擇已上播的日期。');
   const codes=parseCodes(raw);
-  const ref=api.doc(db,'hostCalendars',recipientKey(email),'days',date);
+  const ref=api.doc(db,'hostCalendars',recipientKey(email),'days',calendarId(date,host));
   return api.runTransaction(db,async tx=>{
     const current=decodeDay(await tx.get(ref));
     if (!active()) throw Error('帳號或日期已變更。');
@@ -46,25 +63,34 @@ export async function submitDay(api,db,email,date,raw,revision,active) {
   });
 }
 
-export function watchCalendar(api,db,email,show,fail) {
+export function watchCalendar(api,db,email,month,show,fail) {
   const ref=api.doc(db,'hostCalendars',recipientKey(email));
   let alive=true, stops=[];
   const cancel=()=>{for(const off of stops) off();stops=[];};
   const stopAccount=api.onSnapshot(ref,{includeMetadataChanges:true},snap=>{
     if (!alive || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
     cancel();
-    if (!snap.data()?.enabled) {show(null,[]);return;}
-    const name=snap.data().name;
+    const profile=snap.data();
+    const hosts=profile?.hosts;
+    if (!profile?.enabled) {show(null,[],hosts);return;}
+    const name=profile.name;
     const values={};
+    function render(){
+      if(!values.days||!values.approved||(hosts&&!values.margins))return;
+      const reviewed=new Map(values.approved.map(d=>[d.id,d.data().items]));
+      show(name,values.days.map(d=>({...decodeDay(d),approved:reviewed.get(d.id)})),hosts,values.margins?.data());
+    }
+    const failed=()=>{if(alive){cancel();fail();}};
+    if(hosts)stops.push(api.onSnapshot(api.doc(ref,'margins',month),{includeMetadataChanges:true},doc=>{
+      if(!alive || doc.metadata.fromCache || doc.metadata.hasPendingWrites)return;
+      values.margins=doc;render();
+    },failed));
     for(const key of ['days','approved']){
       stops.push(api.onSnapshot(api.collection(ref,key),{includeMetadataChanges:true},list=>{
         if(!alive || list.metadata.fromCache || list.metadata.hasPendingWrites)return;
         values[key]=list.docs;
-        if(values.days && values.approved){
-          const reviewed=new Map(values.approved.map(d=>[d.id,d.data().items]));
-          show(name,values.days.map(d=>({...decodeDay(d),approved:reviewed.get(d.id)})));
-        }
-      },()=>{if(alive){cancel();fail();}}));
+        render();
+      },failed));
     }
   },()=>{if(alive)fail();});
   return ()=>{alive=false;stopAccount();cancel();};

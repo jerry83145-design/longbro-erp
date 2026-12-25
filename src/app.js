@@ -1,8 +1,8 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
 import { initSalesCalculation } from "./sales-calculation.js?v=20261225-sales-sku";
-import { initBonusTrial } from "./sales-bonus.js?v=20261226-calendar";
-import { openPublisher } from "./host-publishing.js?v=20261226-calendar";
-import { openCalendarReview } from "./host-review.js?v=20261226-calendar";
+import { initBonusTrial } from "./sales-bonus.js?v=20261226-team";
+import { openPublisher } from "./host-publishing.js?v=20261226-team";
+import { openCalendarReview } from "./host-review.js?v=20261226-team";
 import { initSalesTransfer } from "./sales-transfer.js?v=20261225-sales-sku";
 import { initSalesCloud, syncedSalesVersion } from "./sales-cloud.js?v=20261225-host";
 import { openSalesStore, storageFailure } from "./sales-store.js?v=20261224-storage";
@@ -569,9 +569,9 @@ const salesCallbacks = {
     const context=hostContext(unchanged);
     if(context.active())openPublisher(context,month,previews);
   },
-  reviewCalendar(month,unchanged,reconcile,assign) {
+  reviewCalendar(month,unchanged,reconcile,assign,totals) {
     const context=hostContext(unchanged);
-    if(context.active())openCalendarReview(context,month,reconcile,assign);
+    if(context.active())openCalendarReview(context,month,reconcile,assign,totals);
   },
   onChange: () => salesCloud.changed(),
   canLoad: () => salesStore && !bonusTrial.hasPending() && !salesPage.hasPostingDrafts() && !salesPage.hasConcurrentEdit() &&

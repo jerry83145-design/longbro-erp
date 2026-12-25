@@ -1,5 +1,5 @@
 import { amountText, makeStatement, recipientKey, trialMonths } from './host-statement.js?v=20261224-1';
-import { calendarRoster } from './host-review.js?v=20261226-calendar';
+import { calendarRoster } from './host-review.js?v=20261226-team';
 
 // The directory is a manager-only document. One name ↔ one recipient per month.
 // A transaction changes both the directory and the isolated view, or neither.
@@ -16,7 +16,8 @@ export function publicationStore({api, db, uid, active, versionForPublish, reser
     const version = statement ? await versionForPublish() : null;
     if(statement){
       const roster=await calendarRoster({api,db,active});
-      if(roster.some(r=>(r.email===address || r.name===name)&&
+      if(roster.some(r=>r.email===address&&r.hosts))throw Error('團隊共用帳號不能接收個人獎金。');
+      if(roster.some(r=>!r.hosts&&(r.email===address || r.name===name)&&
          (!r.enabled||r.email!==address||r.name!==name)))throw Error('與主播月曆的姓名或信箱不符，或帳號已停用。');
     }
     current();
@@ -27,7 +28,7 @@ export function publicationStore({api, db, uid, active, versionForPublish, reser
       const routes = latest.routes.filter(r => r !== pair);
       if (statement) {
         const profile=(await tx.get(api.doc(db,'hostCalendars',address))).data();
-        if(profile&&(!profile.enabled||profile.name!==name))throw Error('請先核對主播月曆帳號。');
+        if(profile&&(profile.hosts||!profile.enabled||profile.name!==name))throw Error('請使用個人帳號，並核對主播月曆姓名。');
         if (routes.some(r => r.email === address || r.name === name))
           throw Error('該主播或信箱已有其他綁定。請先核對並撤回原本的發布。');
         const source = await tx.get(api.doc(db,'salesSync',uid));
@@ -83,7 +84,7 @@ export function openPublisher(context, month, previews) {
   function toggle() {
     const p = select.value === '' ? null : hosts[Number(select.value)];
     const pair=directory?.routes.find(r=>r.name===p?.name);
-    const profile=roster.find(r=>r.name===p?.name);
+    const profile=roster.find(r=>!r.hosts&&r.name===p?.name);
     select.disabled = busy || !directory || !hosts.length;
     email.disabled = !p || busy;
     email.readOnly = !!pair || !!profile;
@@ -130,6 +131,7 @@ export function openPublisher(context, month, previews) {
     if (!live() || share.disabled || busy) return;
     try {
       const address=recipientKey(email.value);
+      if(roster.some(r=>r.hosts&&r.email===address))throw Error('不能將個人獎金發布到團隊共用帳號。');
       const p=makeStatement(hosts[Number(select.value)],month);
       if (!window.confirm('確認將 '+month+' 主播「'+p.name+'」的 '+p.items.length+' 團明細與預估獎金 '+amountText(p.bonus)+' 元發布給 '+address+'？請核對信箱。'))return;
       execute(()=>store.publish(directory,address,p),'已發布給 '+p.name+'。請由本人登入主播入口查看。');

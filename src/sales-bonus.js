@@ -398,6 +398,17 @@ export function reconcileCalendar(batches,config,month,days) {
   return rows.filter(day=>day.date.startsWith(month));
 }
 
+// Use each confirmed group once, including losses and unassigned groups.
+// Group by broadcast day before sending anything to the shared calendar.
+export function teamMargins(result){
+  const totals=new Map();
+  for(const row of result.rows)if(row.confirmed){
+    totals.set(row.date,(totals.get(row.date)||0)+cents(row.gross));
+  }
+  if([...totals.values()].reduce((a,b)=>a+b,0)!==cents(result.gross))throw Error('合計毛利與月試算不符。');
+  return Object.fromEntries([...totals].map(([date,n])=>[date,n/100]));
+}
+
 export function personalPreview(result,index){
   const p=result.people[index];
   if(!p)return null;
@@ -668,7 +679,7 @@ export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishH
     const current=result;
     const active=()=>result===current&&!pending&&config===committed;
     reviewCalendar(month,active,days=>reconcileCalendar(batches,config,month,days),
-      days=>active()&&saveDraft(assignCalendarDays(config,days)));
+      days=>active()&&saveDraft(assignCalendarDays(config,days)),teamMargins(current));
   });
   root.querySelector('[data-host-admin]')?.addEventListener('click',()=>{
     if(!uid||!result||pending||!publishHosts){
