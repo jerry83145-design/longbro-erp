@@ -269,3 +269,47 @@ dialog.calendar-review { width:min(730px,95vw); overflow-wrap:anywhere; }
   .review-line span { grid-row:2;grid-column:1/-1; }
   .review-line strong { grid-row:1;grid-column:2; }
 }
+
+body:has(#performanceView.active) :is(.summary-grid,.summary-toolbar) { display:none; }
+.nav-item[data-view=performance] { gap:6px; white-space:nowrap; }
+[data-performance-badge]:not([hidden]) { display:inline-block; margin-left:auto; padding:1px 6px; background:#fbc7ab; color:#71290d; font-size:13px; font-weight:800; border-radius:20px; }
+#performanceView { min-width:0; font-variant-numeric:tabular-nums; }
+#performanceView [hidden], [data-performance-badge][hidden], [data-performance-status]:empty, .perf-actions:empty { display:none; }
+.perf-tools,.perf-head,.perf-actions,.perf-tools label,.perf-goal div { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.perf-tools { margin-bottom:20px; }
+.perf-tools label { margin-right:auto; color:var(--muted); }
+.perf-tools select { width:auto; min-width:132px; }
+.perf-summary { display:grid; grid-template-columns:1fr 1.25fr; gap:30px; padding:26px 30px; border-radius:16px; background:#243e46; color:white; margin-bottom:20px; align-items:center; }
+.perf-summary small,.perf-summary span { color:#deeceb; font-size:15px; }
+.perf-summary>div:first-child b { display:block; font-size:clamp(24px,3vw,36px); margin:4px 0 8px; letter-spacing:-.02em; }
+.perf-goal div { justify-content:space-between; }
+.perf-goal b { color:#fbe2a3; font-size:20px; }
+.perf-goal progress { width:100%; display:block; height:12px; margin:12px 0; border:0; border-radius:12px; overflow:hidden; background:#47636c; accent-color:#82ddc9; }
+.perf-goal progress::-webkit-progress-bar { background:#47636c; }
+.perf-goal progress::-webkit-progress-value { background:#82ddc9; }
+.perf-head { margin:12px 0; }
+.perf-head h2,.perf-edit h2 { font-size:20px; margin:0; }
+.perf-head button { margin-left:auto; }
+.perf-list { display:grid; gap:14px; }
+.perf-day { border:1px solid var(--line); background:var(--panel); border-radius:14px; overflow:hidden; min-width:0; overflow-wrap:anywhere; }
+.perf-day .perf-head { margin:0; padding:14px 18px; }
+.perf-state { background:var(--accent-soft); color:var(--accent-dark); border-radius:20px; padding:4px 10px; font-weight:600; font-size:13px; }
+.perf-line { border-top:1px solid var(--line); display:grid; grid-template-columns:minmax(115px,1fr) minmax(0,3fr) auto; align-items:center; gap:16px; padding:16px 18px; line-height:1.55; }
+.perf-line strong { color:var(--accent-dark); font-size:15px; }
+.perf-line small,.perf-edit p { display:block; color:var(--muted); margin:4px 0 0; font-size:14px; }
+.perf-line.is-issue { background:#fff7ed; border-left:4px solid #c26c39; padding-left:14px; }
+#performanceView .perf-danger, .perf-edit .perf-danger, .perf-edit [role=alert] { color:var(--danger); }
+dialog.perf-edit { width:min(470px,94vw); padding:24px; }
+.perf-edit form { display:grid; gap:12px; }
+.perf-edit label { display:grid; gap:6px; }
+.perf-edit p { line-height:1.6; overflow-wrap:anywhere; }
+.perf-edit .perf-danger { margin-right:auto; }
+#performanceView[aria-busy=true] button { pointer-events:none; opacity:.6; }
+@media(max-width:850px){
+  .perf-summary,.perf-line { grid-template-columns:minmax(0,1fr); gap:12px; padding:16px; }
+  .perf-tools label { width:100%; }
+  .perf-tools label select { flex:1; }
+  .perf-head button { margin-left:0; }
+  .perf-goal div { gap:6px; }
+  .perf-actions button,.perf-head button { padding:8px 12px; }
+}

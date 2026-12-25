@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>隆博ERP</title>
     <link rel="stylesheet" href="./styles.css?v=20261224-purchase-links" />
-    <link rel="stylesheet" href="./sales-bonus.css?v=20261226-team" />
+    <link rel="stylesheet" href="./sales-bonus.css?v=20261226-performance" />
   </head>
   <body>
     <div class="dashboard-shell">
@@ -28,6 +28,11 @@
             <span class="drag-handle" draggable="true" aria-label="拖曳排序">☰</span>
             <span class="nav-icon">▤</span>
             銷售計算
+          </button>
+          <button class="nav-item" type="button" data-view="performance">
+            <span class="drag-handle" draggable="true" aria-label="拖曳排序">☰</span>
+            <span class="nav-icon">▥</span>
+            主播業績<span data-performance-badge hidden></span>
           </button>
           <button class="nav-item" type="button" data-view="ledger" data-type="income">
             <span class="drag-handle" draggable="true" aria-label="拖曳排序">☰</span>
@@ -168,6 +173,18 @@
           </div>
         </section>
 
+        <section id="performanceView" class="view-panel">
+          <p class="ledger-panel" data-performance-login>請使用已驗證的管理帳號登入。</p>
+          <div data-performance-body hidden>
+            <div class="perf-tools">
+              <label>上播月份 <select data-performance-month></select></label>
+              <button class="secondary-button" type="button" data-performance-sales>銷售計算</button>
+              <button type="button" data-performance-review>帳號管理與發布</button>
+            </div>
+            <p data-performance-status role="status"></p>
+            <div data-performance-content></div>
+          </div>
+        </section>
         <section id="salesView" class="view-panel">
           <p class="ledger-panel" data-sales-login hidden>請使用管理帳號登入，才能查詢及同步銷售與獎金資料。</p>
           <section class="ledger-panel">
@@ -918,6 +935,6 @@
     <div id="toast" class="toast" hidden></div>
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script type="module" src="./src/app.js?v=20261226-team"></script>
+    <script type="module" src="./src/app.js?v=20261226-performance"></script>
   </body>
 </html>

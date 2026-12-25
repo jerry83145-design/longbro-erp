@@ -199,9 +199,10 @@ service cloud.firestore {
       }
       match /days/{day} {
         allow read: if admin() || registered();
-        allow create, update: if registered() && validSlot(day)
+        allow create, update: if (admin() || registered()) && validSlot(day)
           && !exists(/databases/$(database)/documents/hostCalendars/$(email)/approved/$(day))
-          && request.resource.data.keys().hasOnly(['codes','updatedAt'])
+          && request.resource.data.keys().hasOnly(['codes','helpers','updatedAt'])
+          && request.resource.data.helpers is list && request.resource.data.helpers.size() <= 50
           && request.resource.data.codes is string && request.resource.data.codes.size() <= 1600
           && request.resource.data.updatedAt == request.time;
       }

@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
   <title>上播月曆｜PARAHOOD</title>
-  <link rel="stylesheet" href="./bonus-view.css?v=20261226-team">
+  <link rel="stylesheet" href="./bonus-view.css?v=20261226-performance">
 </head>
 <body>
   <header><div class="wrap bar">
@@ -33,6 +33,7 @@
           <div><h2>本月已發布銷售額</h2><strong id="monthly-sales"></strong></div>
           <div><h2>本月合計毛利</h2><strong id="monthly-margin"></strong></div>
         </div>
+        <div id="team-target" class="gross-goal"></div>
         <p>按上播日加總已確認整團的銷售額減成本。銷售與毛利分開發布。</p>
         <p id="margin-time"></p>
       </section>
@@ -48,9 +49,10 @@
           <div id="day-items"></div>
           <label id="host-picker" hidden>登記主播<select id="team-host" aria-label="登記主播"></select></label>
           <form id="day-entry" hidden>
-            <label for="codes">當日銷售貨號</label>
+            <label for="codes">當日團號／貨號</label>
             <textarea id="codes" rows="4" maxlength="1600" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 0012、BK-03"></textarea>
-            <p class="hint">可一次貼上多個貨號，用換行、逗號或空格分隔。修改後請再儲存。</p>
+            <p class="hint">可用換行、逗號或空格分隔多團。每團可指定不同的小幫手。</p>
+            <div id="helpers"></div>
             <button id="save-day">儲存當日貨號</button>
           </form>
           <p id="day-note" role="status"></p>
@@ -75,6 +77,6 @@
     <noscript>請開啟 JavaScript 後重新載入。</noscript>
     <footer>隆博股份有限公司　·　主播專區<br>使用共用裝置時，查看完畢請登出。</footer>
   </main>
-  <script type="module" src="./src/bonus-view.js?v=20261226-team"></script>
+  <script type="module" src="./src/bonus-view.js?v=20261226-performance"></script>
 </body>
 </html>
