@@ -247,3 +247,21 @@ dialog.host-publisher { width:min(540px,94vw); padding:22px; max-height:88dvh; o
 .host-publisher [data-recipients] > div { justify-content:space-between; padding:8px 0; border-top:1px solid var(--line); }
 .host-publisher [data-summary], .host-publisher [role=status] { font-weight:650; color:var(--accent-dark); }
 .host-publisher footer { display:flex; justify-content:flex-end; margin-top:8px; }
+dialog.calendar-review { width:min(730px,95vw); overflow-wrap:anywhere; }
+.calendar-review [data-fold], .review-card { padding:14px; border:1px solid var(--line); border-radius:14px; margin:14px 0; }
+.calendar-review summary { font-weight:700; cursor:pointer; }
+.calendar-review form[data-register] { display:grid; grid-template-columns:1fr 1.6fr auto; align-items:end; gap:10px; margin:12px 0; }
+.calendar-review form[data-register] label { display:grid; gap:5px; min-width:0; }
+.review-line,.review-controls { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:10px 0; justify-content:space-between; }
+.review-line { display:grid; grid-template-columns:1fr 2fr 1fr; padding:10px 0; border-block-end:1px solid var(--line); }
+.review-line strong { text-align:right; }
+.review-controls > * { min-width:0; }
+.review-card small,.review-line span,.calendar-review p { font-size:14px; }
+.calendar-review[aria-busy] :is([data-list],[data-fold],[data-reload]) { opacity:.65; pointer-events:none; }
+@media(max-width:610px){
+  dialog.calendar-review { padding:14px; }
+  .calendar-review form[data-register] { grid-template-columns:1fr; }
+  .review-line { grid-template-columns:1fr 1fr; gap:4px; }
+  .review-line span { grid-row:2;grid-column:1/-1; }
+  .review-line strong { grid-row:1;grid-column:2; }
+}

@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
   <title>我的主播獎金｜PARAHOOD</title>
-  <link rel="stylesheet" href="./bonus-view.css?v=20261224-1">
+  <link rel="stylesheet" href="./bonus-view.css?v=20261226-calendar">
 </head>
 <body>
   <header><div class="wrap bar">
@@ -20,14 +20,34 @@
       <div class="welcome">
         <p class="kicker">PARAHOOD　/　HOST</p>
         <h1>我的主播獎金</h1>
-        <p>使用提供給管理者的 Google 帳號登入，查看自己的每月試算與各團明細。</p>
+        <p>用自己的 Google 帳號登入，選擇上播日、登記貨號，查看已核對的個人試算。</p>
         <button id="login" disabled><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285f4" d="M23 12.3l-.2-2.1H12v4.3h6.2a5.3 5.3 0 0 1-2.3 3.4l3.7 2.8A11.2 11.2 0 0 0 23 12.3"/><path fill="#34a853" d="M12 23.5c3.1 0 5.8-1 7.6-2.8l-3.7-2.8c-1 .7-2.3 1.1-3.9 1.1-3 0-5.6-2.1-6.5-4.8l-3.7 2.9A11.5 11.5 0 0 0 12 23.5"/><path fill="#fbbc05" d="M5.5 14.2a7 7 0 0 1 0-4.4L1.8 6.9a11.5 11.5 0 0 0 0 10.2Z"/><path fill="#ea4335" d="M12 5c1.8 0 3.3.6 4.6 1.8L20 3.4A11.5 11.5 0 0 0 1.8 6.9l3.7 2.9C6.4 7.1 9 5 12 5"/></svg>使用 Google 登入</button>
         <div id="login-note" role="status">正在連線…</div>
       </div>
     </section>
     <section id="account" hidden>
-      <div class="heading"><div><h1>我的主播獎金</h1><p id="email"></p></div>
-      <label>試算月份<select id="month"></select></label></div>
+      <div class="heading"><div><h1>我的上播月曆</h1><p id="email"></p></div>
+      <label>上播月份<select id="month"></select></label></div>
+      <section id="calendar" aria-label="上播貨號" hidden>
+        <div class="month-panel">
+          <div class="cal-head"><h2 id="cal-name">上播日</h2><button id="go-today" type="button">今天</button></div>
+          <div class="weekdays" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+          <div id="cal-grid" aria-label="選擇上播日"></div>
+          <div class="legend"><span>已登記</span><span>已發布</span></div>
+        </div>
+        <div class="day-panel">
+          <div class="cal-head"><h2 id="cal-date"></h2><span id="day-count"></span></div>
+          <div id="day-items"></div>
+          <form id="day-entry" hidden>
+            <label for="codes">當日銷售貨號</label>
+            <textarea id="codes" rows="4" maxlength="1600" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 0012、BK-03"></textarea>
+            <p class="hint">可一次貼上多個貨號，用換行、逗號或空格分隔。修改後請再儲存。</p>
+            <button id="save-day">儲存當日貨號</button>
+          </form>
+          <p id="day-note" role="status"></p>
+          <button id="day-refresh" type="button" hidden>重新載入</button>
+        </div>
+      </section>
       <div id="notice" role="status"></div>
       <div id="published" hidden>
         <div class="total"><div><p id="owner"></p><h2>本月預估獎金</h2>
@@ -46,6 +66,6 @@
     <noscript>請開啟 JavaScript 後重新載入。</noscript>
     <footer>隆博股份有限公司　·　個人試算<br>使用共用裝置時，查看完畢請登出。</footer>
   </main>
-  <script type="module" src="./src/bonus-view.js?v=20261224-1"></script>
+  <script type="module" src="./src/bonus-view.js?v=20261226-calendar"></script>
 </body>
 </html>
