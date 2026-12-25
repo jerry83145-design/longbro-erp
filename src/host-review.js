@@ -1,5 +1,5 @@
 import {amountText, recipientKey, trialMonths} from './host-statement.js?v=20261226-calendar';
-import {decodeDay,marginSummary,taipeiDay} from './host-calendar.js?v=20261226-team';
+import {calendarId,daysInMonth,decodeDay,marginSummary,parseCodes,taipeiDay} from './host-calendar.js?v=20261226-performance';
 
 const money=n=>'NT$ '+amountText(n);
 const conflict=()=>Error('帳號、銷售或登記內容已變動，請重新整理後核對。');
@@ -9,6 +9,15 @@ export async function calendarRoster({api,db,active}) {
   const snap=await api.getDocsFromServer(api.collection(db,'hostCalendars'));
   if(!active())throw conflict();
   return snap.docs.map(d=>({email:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name,'zh-TW'));
+}
+function entriesFor(person,entries,reviews){
+  const published=new Map(reviews.docs.map(d=>[d.id,d]));
+  const today=taipeiDay();
+  return entries.docs.map(d=>{
+    const day=decodeDay(d),prior=published.get(d.id);
+    return {email:person.email,enabled:person.enabled,name:day.host||person.name,...day,
+      approved:prior?.data().items,review:prior?revision(prior):''};
+  }).filter(d=>(d.enabled||d.approved)&&(d.invalid||d.codes.length||d.approved)&&d.date<=today);
 }
 export function calendarStore(context) {
   const {api,db,active,reserved,uid}=context;
@@ -26,15 +35,74 @@ export function calendarStore(context) {
       }
       const [entries,reviews]=await Promise.all(['days','approved'].map(k=>
         api.getDocsFromServer(api.collection(ref,k))));
-      const published=new Map(reviews.docs.map(d=>[d.id,d]));
-      return entries.docs.map(d=>{
-        const day=decodeDay(d),prior=published.get(d.id);
-        return {email:person.email,enabled:person.enabled,name:day.host||person.name,...day,
-          approved:prior?.data().items,review:prior?revision(prior):''};
-      }).filter(d=>(d.enabled||d.approved)&&(d.invalid||d.codes.length||d.approved)&&d.date<=taipeiDay());
+      return entriesFor(person,entries,reviews);
     }))).flat();
     check();
     return {roster,days:days.sort((a,b)=>b.date.localeCompare(a.date)||a.email.localeCompare(b.email))};
+  }
+  function watch(show,fail){
+    let generation=0,stops=[],live=true;
+    function reset(){generation++;for(const stop of stops)stop();stops=[];}
+    function listen(ref,receive,current=null){
+      const valid=()=>live&&(current===null||current===generation)&&active();
+      return api.onSnapshot(ref,{includeMetadataChanges:true},snap=>{
+        if(!valid()||snap.metadata.hasPendingWrites)return;
+        if(snap.metadata.fromCache){fail();return;}
+        receive(snap);
+      },()=>{if(valid())fail();});
+    }
+    const off=listen(api.collection(db,'hostCalendars'),snap=>{
+      reset();
+      const roster=snap.docs.map(d=>({email:d.id,...d.data()}));
+      const accounts=roster.map(person=>({person}));
+      const render=()=>{
+        if(accounts.every(a=>a.days&&a.approved))
+          show({roster,days:accounts.flatMap(a=>entriesFor(a.person,a.days,a.approved))});
+      };
+      for(const entry of accounts)for(const key of ['days','approved']){
+        stops.push(listen(api.collection(account(entry.person.email),key),s=>{entry[key]=s;render();},generation));
+      }
+      render();
+    });
+    return ()=>{live=false;off();reset();};
+  }
+  async function correct(day,n,edit){
+    check();
+    if(day.approved||!day.codes[n])throw conflict();
+    const ref=account(day.email);
+    const {date,host,sku,helper}=edit||{};
+    if(edit){
+      if(!daysInMonth(date.slice(0,7)).includes(date)||date>taipeiDay())throw Error('請選擇已上播的日期。');
+      const parsed=parseCodes(sku);
+      if(parsed.length!==1||parsed[0]!==sku||!helper||helper.length>40)throw Error('請輸入一個團號及小幫手姓名。');
+    }
+    await api.runTransaction(db,async tx=>{
+      const profile=(await tx.get(ref)).data();
+      if(!profile?.enabled||(!day.host&&profile.name!==day.name))throw conflict();
+      if(edit&&(profile.hosts?!profile.hosts.includes(host):!!host))throw conflict();
+      async function read(id){
+        const slot=decodeDay(await tx.get(api.doc(ref,'days',id)));
+        if((await tx.get(api.doc(ref,'approved',id))).exists())throw Error('該日銷售已發布，請先撤回再修正。');
+        if(slot.invalid)throw conflict();
+        return slot;
+      }
+      const from=await read(day.id);
+      if(from.revision!==day.revision||from.codes[n]!==day.codes[n])throw conflict();
+      from.codes.splice(n,1);from.helpers.splice(n,1);
+      const target=edit?calendarId(date,host):day.id;
+      const to=target===day.id?from:await read(target);
+      if(edit){
+        if(to.codes.includes(sku))throw Error('該主播在這天已有相同團號。請核對後移除重複登記。');
+        const at=to===from?n:to.codes.length;
+        to.codes.splice(at,0,sku);to.helpers.splice(at,0,helper);
+      }
+      check();
+      for(const slot of new Set([from,to])){
+        const codes=slot.codes.join('\n');
+        parseCodes(codes);
+        tx.set(api.doc(ref,'days',slot.id),{codes,helpers:slot.helpers,updatedAt:api.serverTimestamp()});
+      }
+    });
   }
   async function register(name,email,previous,hosts) {
     check();
@@ -111,7 +179,7 @@ export function calendarStore(context) {
       tx.set(doc,{items:day.items.map(({sku,sales})=>({sku,sales})),updatedAt:api.serverTimestamp()});
     });
   }
-  return {load,register,review,margins};
+  return {load,register,review,margins,watch,correct};
 }
 
 function element(tag,text,cls=''){
@@ -204,7 +272,7 @@ export function openCalendarReview(context,month,reconcile,assign,totals={}) {
       if(day.invalid)card.append(element('p','貨號格式異常，請主播更正。','sales-warning'));
       for(const item of day.items){
         const line=element('div','','review-line');
-        line.append(element('b',item.sku),element('span',item.issue||item.source+' · '+item.orders+' 筆',item.issue?'sales-warning':''),
+        line.append(element('b',item.sku+(item.helper?' · '+item.helper:'')),element('span',item.issue||item.source+' · '+item.orders+' 筆',item.issue?'sales-warning':''),
           element('strong',item.issue?'待確認':money(item.sales)));
         card.append(line);
       }
@@ -212,9 +280,10 @@ export function openCalendarReview(context,month,reconcile,assign,totals={}) {
       const changed=day.approved&&day.approved.some(a=>!day.items.some(i=>i.sku===a.sku&&i.sales===a.sales));
       if(changed)card.append(element('p','原發布數字與目前資料不同　'+day.approved.map(i=>i.sku+' '+money(i.sales)).join('、')+'。請更新或撤回。','sales-warning'));
       const controls=element('div','','review-controls');
+      if(!day.ready)card.append(element('p','請到 ERP「主播業績」查看入帳紀錄及修正登記。'));
       if(day.ready && day.items.some(i=>!i.assigned)){
         controls.append(action('帶入上播日與主播',()=>{
-          if(!live()||busy||!confirm('將 '+label+' 的 '+day.codes.join('、')+' 帶入獎金試算草稿？不會新增收入或發布。'))return;
+          if(!live()||busy||!confirm('將 '+label+' 的 '+day.codes.join('、')+' 和各團小幫手帶入獎金試算草稿？不會新增收入或發布。'))return;
           run(async()=>{
             await verify(day);
             if(!await assign([day]))throw Error('草稿未更新，請關閉視窗後重新核對。');

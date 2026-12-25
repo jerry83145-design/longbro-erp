@@ -307,13 +307,15 @@ export function trialBySku(batches, config, month) {
 // confirmed flag, replace a prior assignment, or become an order source.
 export function assignCalendarDays(config,days) {
   const next={...config,dates:{...config.dates},terms:{...config.terms}};
-  for(const {date,name,codes} of days)for(const sku of codes){
+  for(const {date,name,codes,helpers} of days)for(const [i,sku] of codes.entries()){
     const id=key(sku),ref=key(date,sku),term=next.terms[ref]||{};
+    const helper=helpers?.[i]?.trim()||'';
     if(!validDay(date)||!name||!readableSku(sku)||(next.dates[id]&&next.dates[id]!==date)||
-       (term.host&&term.host!==name))throw Error('上播日或主播與既有資料不符。');
-    if(next.dates[id]!==date||term.host!==name){
+       (term.host&&term.host!==name)||(helper&&term.helper&&term.helper!==helper))
+      throw Error('上播日、主播或小幫手與既有資料不符。');
+    if(next.dates[id]!==date||term.host!==name||(helper&&helper!==term.helper)){
       next.dates[id]=date;
-      next.terms[ref]={...term,host:name,confirmed:null};
+      next.terms[ref]={...term,host:name,helper:helper||term.helper||'',confirmed:null};
     }
   }
   return next;
@@ -396,6 +398,58 @@ export function reconcileCalendar(batches,config,month,days) {
     day.total=day.ready?day.items.reduce((n,i)=>n+cents(i.sales),0)/100:null;
   }
   return rows.filter(day=>day.date.startsWith(month));
+}
+
+// Posting dates document actual receipts. They may corroborate a broadcast
+// date, but must never replace it or silently resolve overlapping sources.
+export function receiptIndex(batches){
+  const index=new Map();
+  for(const b of batches.filter(b=>b.savedAt)){
+    const known=new Set(activeSalesOrders(b).filter(o=>!isCancelled(o)).flatMap(orderSkus).filter(readableSku));
+    const dates=new Map();
+    for(const entry of b.postings||[])for(const sku of new Set(entry.codes)){
+      if(b.excludedSkus?.includes(sku))continue;
+      if(!dates.has(sku))dates.set(sku,[]);
+      dates.get(sku).push(entry.date);
+    }
+    for(const sku of new Set([...known,...dates.keys()])){
+      if(!index.has(sku))index.set(sku,[]);
+      index.get(sku).push({id:b.id,name:b.name,dates:(dates.get(sku)||[]).sort(),known:known.has(sku)});
+    }
+  }
+  return index;
+}
+
+export function auditCalendar(batches,config,month,days,index=receiptIndex(batches)){
+  const rows=reconcileCalendar(batches,config,month,days);
+  for(const day of rows){
+    for(const [n,item] of day.items.entries()){
+      const sku=item.sku,helper=day.helpers?.[n]||'';
+      const sources=index.get(sku)||[];
+      const dates=sources.flatMap(s=>s.dates).sort();
+      const term=config.terms[key(day.date,sku)]||{};
+      const reason=[];
+      if(!helper)reason.push('待補小幫手');
+      else if(term.helper&&term.helper!==helper)reason.push('試算小幫手為 '+term.helper);
+      if(item.issue)reason.push(item.issue);
+      const checks=[];
+      if(sources.length>1||dates.length>1)checks.push('同貨號有多筆銷售紀錄或入帳標記');
+      if(sources.some(s=>!s.known))checks.push('入帳標記與檔案貨號不符');
+      if(!dates.length||sources.some(s=>!s.dates.length))checks.push('待補入帳日');
+      if(dates.some(d=>d!==day.date))checks.push('上播日與入帳日不同');
+      const checkKey=key(day.email,day.id,sku);
+      const basis=key(day.revision,day.date,day.name,helper,sources,item.sales);
+      const reviewed=!!checks.length&&config.calendarChecks?.[checkKey]?.basis===basis;
+      item.assigned=item.assigned&&!!helper&&term.helper===helper;
+      Object.assign(item,{sources,dates,helper,checkKey,basis,reviewed,checks,
+        canAccept:!reason.length&&!!checks.length&&!reviewed&&Number.isFinite(item.sales),
+        issue:[...reason,...(reviewed?[]:checks)].join(' · ')});
+      if(day.approved&&!day.approved.some(old=>old.sku===sku&&old.sales===item.sales))
+        item.changed=true;
+    }
+    day.ready=day.ready&&!day.invalid&&day.items.every(i=>!i.issue);
+  }
+  return rows;
 }
 
 // Use each confirmed group once, including losses and unassigned groups.
@@ -568,7 +622,7 @@ function chooseGroups(file,config,batches){
   });
 }
 
-export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishHosts,reviewCalendar}={}) {
+export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishHosts,reviewCalendar,onTrialUpdate}={}) {
   let batches=[], uid='', config, month=months[0], snapshot, result;
   let pending=0,committed;
   const summaries=new WeakMap();
@@ -672,15 +726,16 @@ export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishH
     }
     if(focused)content.querySelector('[data-bonus-input="'+focused+'"]')?.focus({preventScroll:true});
   }
-  root.querySelector('[data-host-calendar]')?.addEventListener('click',()=>{
-    if(!uid||!result||pending||!reviewCalendar){
+  function openReview(period){
+    if(!uid||!config||pending||!reviewCalendar){
       message.textContent='請先確認管理者已登入，並等待試算儲存完成。';return;
     }
-    const current=result;
-    const active=()=>result===current&&!pending&&config===committed;
-    reviewCalendar(month,active,days=>reconcileCalendar(batches,config,month,days),
-      days=>active()&&saveDraft(assignCalendarDays(config,days)),teamMargins(current));
-  });
+    const base=config,owner=uid,source=batches;
+    const active=()=>owner===uid&&source===batches&&!pending&&base===config&&config===committed;
+    reviewCalendar(period,active,days=>auditCalendar(batches,config,period,days),
+      days=>active()&&saveDraft(assignCalendarDays(config,days)),teamMargins(trialBySku(batches,config,period)));
+  }
+  root.querySelector('[data-host-calendar]')?.addEventListener('click',()=>openReview(month));
   root.querySelector('[data-host-admin]')?.addEventListener('click',()=>{
     if(!uid||!result||pending||!publishHosts){
       message.textContent='請先確認管理者已登入，並等待試算儲存完成。';return;
@@ -785,7 +840,25 @@ export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishH
       render();
     }
     onChange?.();
+    onTrialUpdate?.();
     return true;
   }
-  return {setOwner,hasPending:()=>pending>0,update(next){batches=next;render();}};
+  function performance(period,days){
+    if(!uid||!config||pending||committed!==config)return null;
+    const owner=uid,base=config,source=batches,index=receiptIndex(batches);
+    const active=()=>owner===uid&&base===config&&source===batches&&!pending&&config===committed;
+    const reports=months.filter(m=>days.some(day=>day.date.startsWith(m)))
+      .flatMap(m=>auditCalendar(batches,config,m,days,index));
+    const trial=trialBySku(batches,config,period);
+    return {reports,trial,index,active,async accept(item){
+      if(!active()||!item.canAccept)throw Error('請重新核對最新資料。');
+      const checks={...config.calendarChecks,[item.checkKey]:{basis:item.basis,at:new Date().toISOString()}};
+      if(!await saveDraft({...config,calendarChecks:checks}))throw Error('未能儲存日期核對結果。');
+    },async assign(day){
+      if(!active()||!day.ready)throw Error('請先核對當日全部貨號。');
+      if(!await saveDraft(assignCalendarDays(config,[day])))throw Error('未能更新試算草稿。');
+    }};
+  }
+  return {setOwner,openReview,performance,hasPending:()=>pending>0,
+    update(next){batches=next;render();onTrialUpdate?.();}};
 }

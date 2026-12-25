@@ -1,8 +1,9 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
 import { initSalesCalculation } from "./sales-calculation.js?v=20261225-sales-sku";
-import { initBonusTrial } from "./sales-bonus.js?v=20261226-team";
-import { openPublisher } from "./host-publishing.js?v=20261226-team";
-import { openCalendarReview } from "./host-review.js?v=20261226-team";
+import { initBonusTrial } from "./sales-bonus.js?v=20261226-performance";
+import { openPublisher } from "./host-publishing.js?v=20261226-performance";
+import { openCalendarReview } from "./host-review.js?v=20261226-performance";
+import { createPerformance } from "./host-performance.js?v=20261226-performance";
 import { initSalesTransfer } from "./sales-transfer.js?v=20261225-sales-sku";
 import { initSalesCloud, syncedSalesVersion } from "./sales-cloud.js?v=20261225-host";
 import { openSalesStore, storageFailure } from "./sales-store.js?v=20261224-storage";
@@ -458,6 +459,12 @@ const isConfigured = !Object.values(firebaseConfig).some((value) =>
 );
 
 const pageMeta = {
+  performance: {
+    eyebrow: "HOST PERFORMANCE",
+    title: "主播業績儀表板",
+    subtitle: "按上播日檢查團號、主播與小幫手，核對銷售及毛利目標",
+    action: "重新整理",
+  },
   sales: {
     eyebrow: "SALES CALCULATION",
     title: "銷售計算",
@@ -549,6 +556,8 @@ restoreOrder(".sidebar-nav", ".nav-item", "sidebarNavOrder", getNavKey);
 const salesNav = document.querySelector('[data-view="sales"]');
 const incomeNav = document.querySelector('[data-view="ledger"][data-type="income"]');
 if (salesNav && incomeNav) incomeNav.before(salesNav);
+const performanceNav=document.querySelector('[data-view="performance"]');
+if(salesNav&&performanceNav)salesNav.after(performanceNav);
 const salesRoot = document.querySelector("#salesView");
 const transferRoot = salesRoot.querySelector("[data-sales-transfer]");
 let salesStore = null, salesSession = 0;
@@ -563,7 +572,9 @@ function hostContext(unchanged) {
       versionForPublish: () => syncedSalesVersion(store, uid)
     };
 }
+let dashboard;
 const salesCallbacks = {
+  onTrialUpdate:()=>dashboard?.changed(),
   getStore: () => salesStore,
   publishHosts(month, previews, unchanged) {
     const context=hostContext(unchanged);
@@ -582,16 +593,22 @@ const salesCallbacks = {
     salesPage.reloadSaved();
     bonusTrial.setOwner(uid);
     if(wasOpen) salesRoot.querySelector("[data-sales-bonus]").open=true;
+    dashboard?.changed();
   }
 };
 const bonusTrial = initBonusTrial(salesRoot.querySelector("[data-sales-bonus]"), salesCallbacks);
 const salesPage = initSalesCalculation({ onBatchesChange: bonusTrial.update, ...salesCallbacks });
 const salesTransfer = initSalesTransfer(transferRoot, salesCallbacks);
 const salesCloud = initSalesCloud(transferRoot, salesCallbacks);
+dashboard=createPerformance(document.querySelector('#performanceView'),bonusTrial,{
+  notify:showToast, sales:()=>navigateToViewTarget('sales'),
+  review:month=>bonusTrial.openReview(month)
+});
 async function setSalesOwner(user) {
   const uid=user?.uid || "";
   if(uid && salesStore?.uid===uid)return;
   const token=++salesSession;
+  dashboard?.setContext(null);
   const login=salesRoot.querySelector("[data-sales-login]");
   salesRoot.classList.add("sales-locked");
   login.hidden=false;
@@ -621,6 +638,7 @@ async function setSalesOwner(user) {
   salesRoot.classList.remove("sales-locked");
   login.hidden=true;
   salesCloud.setOwner(user, firebaseApi, db, auth);
+  dashboard?.setContext(hostContext(()=>true));
 }
 setSalesOwner(null);
 restoreOrder(".summary-grid", ".summary-card", "summaryCardOrder", (item) => item.dataset.cardId);
@@ -887,6 +905,7 @@ document.querySelectorAll(".nav-item").forEach((button) => {
 });
 
 topActionButton.addEventListener("click", () => {
+  if(currentView==='performance'){dashboard?.refresh();return;}
   if (currentView === "sales") {
     if(salesStore)document.querySelector('[data-sales-file]')?.click();
     return;
@@ -2057,6 +2076,7 @@ function showView(view) {
   currentView = view;
   document.querySelectorAll(".view-panel").forEach((panel) => panel.classList.remove("active"));
   document.querySelector(`#${view}View`)?.classList.add("active");
+  if(view==='performance')dashboard?.show();
   if (["reports", "cashflow", "settlement", "inventory", "assets", "pending", "vouchers"].includes(view)) {
     loadSecondaryData();
   }

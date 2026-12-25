@@ -1,6 +1,6 @@
 import {firebaseConfig} from './firebase-web.js';
 import {amountText, trialMonths, watchOwnStatement, publishedTime} from './host-statement.js?v=20261226-calendar';
-import {calendarId, daysInMonth, marginSummary, parseCodes, submitDay, taipeiDay, watchCalendar} from './host-calendar.js?v=20261226-team';
+import {calendarId, daysInMonth, marginSummary, parseCodes, renderGoal, submitDay, taipeiDay, watchCalendar} from './host-calendar.js?v=20261226-performance';
 
 const byId=id=>document.getElementById(id);
 const login=byId('login'), exit=byId('exit'), month=byId('month'), retry=byId('retry');
@@ -53,15 +53,44 @@ const sum=(items,key)=>items.reduce((n,i)=>n+Math.round(100*i[key]),0)/100;
 let chosen='', name='', entries=new Map(), dirty=false, writing=false, revision='', calendarStatus='';
 const picker=byId('team-host');
 let team=null,host='',margins=null;
+const helperBox=byId('helpers');
+let helperValues=new Map();
+function drawHelpers(record,reset=false){
+  if(!helperBox)return;
+  if(reset)helperValues=new Map((record?.codes||[]).map((sku,i)=>[sku,record.helpers[i]||'']));
+  helperBox.replaceChildren();
+  let codes;
+  try{codes=parseCodes(editor.value);}catch(err){setNote(err.message,'error');return;}
+  for(const sku of codes){
+    const label=document.createElement('label'),field=document.createElement('input');
+    label.textContent=sku;
+    field.value=helperValues.get(sku)||'';field.maxLength=40;field.autocomplete='off';
+    field.placeholder='小幫手姓名';field.setAttribute('aria-label',sku+' 小幫手');field.required=true;
+    field.oninput=()=>{dirty=true;helperValues.set(sku,field.value);setNote('尚未儲存');};
+    label.append(field);helperBox.append(label);
+  }
+  if(codes.length>1){
+    const fill=document.createElement('button');fill.type='button';fill.textContent='將第一團小幫手套用到其餘空白欄位';
+    fill.onclick=()=>{
+      const first=helperValues.get(codes[0])?.trim();
+      if(!first){helperBox.querySelector('input')?.focus();return;}
+      for(const sku of codes)if(!helperValues.get(sku)?.trim())helperValues.set(sku,first);
+      dirty=true;drawHelpers();setNote('尚未儲存');
+    };
+    helperBox.append(fill);
+  }
+}
 function clearTeam(){
   team=margins=null;host='';
   byId('team-summary').hidden=byId('host-picker').hidden=true;
+  byId('team-target')?.replaceChildren();
   picker.replaceChildren();
   for(const id of ['monthly-sales','monthly-margin','margin-time'])byId(id).textContent='';
   byId('portal-heading').textContent='上播月曆';
 }
 function clearCalendar(){
   clearTeam();
+  helperValues.clear();helperBox?.replaceChildren();
   panel.hidden=true;entries.clear();name='';calendarStatus='';chosen='';revision='';
   grid.replaceChildren();dayItems.replaceChildren();editor.value='';setNote();
   byId('cal-name').textContent=byId('day-count').textContent=byId('cal-date').textContent='';
@@ -80,13 +109,14 @@ function drawTeam(dayEntries){
   byId('team-summary').hidden=false;
   byId('monthly-sales').textContent=monthSales.length?money(sum(monthSales,'sales')):'尚未發布';
   byId('monthly-margin').textContent=summary.dates.length?money(summary.total):'尚未發布';
+  if(byId('team-target'))renderGoal(byId('team-target'),summary.dates.length?summary.total:null);
   byId('margin-time').textContent=margins?'毛利更新　'+publishedTime(margins.updatedAt)+'（台灣時間）':'';
   for(const day of dayEntries){
     if(!day.codes.length)continue;
     dayRow(day.host,'').classList.add('team-label');
-    for(const sku of day.codes){
+    for(const [i,sku] of day.codes.entries()){
       const item=day.approved?.find(i=>i.sku===sku);
-      dayRow(sku,item?money(item.sales):'待核對',!!item);
+      dayRow(sku+' · '+(day.helpers[i]||'待補小幫手'),item?money(item.sales):'待核對',!!item);
     }
   }
   dayRow('當日已發布銷售額',approved.length?money(sum(approved,'sales')):'尚未發布').classList.add('team-amount');
@@ -144,7 +174,8 @@ function drawCalendar(){
   if(team&&name)drawTeam(dayEntries);
   if(!team)for(const code of codes){
     const sale=sales.find(i=>i.sku===code),bonus=earned.find(i=>i.sku===code);
-    dayRow(code,[sale?'銷售 '+money(sale.sales):selected?.codes.includes(code)?'待核對':'',
+    const helper=selected?.helpers[selected.codes.indexOf(code)];
+    dayRow(code+(helper?' · '+helper:''),[sale?'銷售 '+money(sale.sales):selected?.codes.includes(code)?'待核對':'',
       bonus?'預估獎金 '+money(bonus.bonus):sale?'獎金待試算':''].filter(Boolean).join(' · '),!!sale||!!bonus);
   }
   if(!team&&sales.length)dayRow('當日銷售合計',money(sum(sales,'sales')),true);
@@ -155,6 +186,7 @@ function drawCalendar(){
   entry.hidden=!name || locked || chosen>now || !!(team&&!host);
   if(!dirty&&!writing){
     editor.value=selected?.codes.join('\n')||'';revision=selected?.revision||'';
+    drawHelpers(selected,true);
     setNote(calendarStatus||(chosen>now?'尚未到上播日。':team&&!host?'請先選擇主播，再登記當日貨號。':locked?'已核對。如需更正，請聯絡管理者撤回當日銷售。':
       selected?.invalid?'貨號格式有誤，請重新填寫。':selected?.codes.length?'已登記，待管理者核對銷售額。':''));
   }else if(dirty&&revision!==(selected?.revision||'')){
@@ -249,7 +281,7 @@ async function start(){
     if(!allowChange())return;
     month.value=taipeiDay().slice(0,7);read(taipeiDay());
   };
-  editor.oninput=()=>{dirty=true;setNote('尚未儲存');};
+  editor.oninput=()=>{dirty=true;setNote('尚未儲存');drawHelpers();};
   entry.onsubmit=async e=>{
     e.preventDefault();
     if(!user||!name||writing||entry.hidden)return;
@@ -261,12 +293,9 @@ async function start(){
         if(!entries.get(slot)?.codes.length)throw Error('請填寫貨號。');
         if(!confirm('確定清空 '+date+' '+actor+' 登記的貨號？'))return;
       }
-      for(const other of entries.values())if(other.id!==slot){
-        const dup=codes.find(c=>other.codes.includes(c));
-        if(dup)throw Error(dup+' 已登記在 '+other.date+(other.host?'（'+other.host+'）':'')+'，請先核對。');
-      }
+      // Cross-day and cross-host checks are private to the ERP manager.
       writing=true;drawCalendar();setNote('正在儲存…');
-      await submitDay(api,db,user.email,date,codes.join('\n'),revision,valid,actor);
+      await submitDay(api,db,user.email,date,codes.join('\n'),revision,valid,actor,codes.map(sku=>helperValues.get(sku)||''));
       if(!valid())return;
       dirty=false;writing=false;drawCalendar();
       setNote(codes.length?'已儲存 '+codes.length+' 團，待管理者核對。':'已清空當日貨號。','ok');
@@ -283,7 +312,7 @@ async function start(){
   let offlineDraft;
   window.addEventListener('offline',()=>{
     if(!user)return;
-    offlineDraft=dirty?{uid:user.uid,date:chosen,host,text:editor.value,revision}:null;
+    offlineDraft=dirty?{uid:user.uid,date:chosen,host,text:editor.value,revision,helpers:new Map(helperValues)}:null;
     reset();display('error');
     if(offlineDraft)notice.textContent='連線中斷，貨號尚未儲存。請保留此頁，連線恢復後再確認。';
   });
@@ -291,7 +320,7 @@ async function start(){
     const draft=offlineDraft;offlineDraft=null;
     if(!user||draft?.uid!==user.uid){read();return;}
     month.value=draft.date.slice(0,7);read(draft.date,draft.host);
-    editor.value=draft.text;revision=draft.revision;dirty=true;setNote('已恢復連線，請核對後再儲存。');
+    editor.value=draft.text;revision=draft.revision;dirty=true;helperValues=draft.helpers;drawHelpers();setNote('已恢復連線，請核對後再儲存。');
   });
   window.addEventListener('pagehide',()=>changeUser(null));
   window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});

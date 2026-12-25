@@ -1,5 +1,5 @@
 import { amountText, makeStatement, recipientKey, trialMonths } from './host-statement.js?v=20261224-1';
-import { calendarRoster } from './host-review.js?v=20261226-team';
+import { calendarRoster } from './host-review.js?v=20261226-performance';
 
 // The directory is a manager-only document. One name ↔ one recipient per month.
 // A transaction changes both the directory and the isolated view, or neither.

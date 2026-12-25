@@ -1,4 +1,26 @@
-import { recipientKey, trialMonths } from './host-statement.js?v=20261226-calendar';
+import { recipientKey, trialMonths, amountText } from './host-statement.js?v=20261226-calendar';
+
+export function grossGoal(gross) {
+  const target=500000;
+  if(!Number.isFinite(gross))return {target,percent:null,delta:null,caption:'尚未發布本月毛利'};
+  const delta=(Math.round(gross*100)-target*100)/100;
+  return {target,delta,percent:gross*100/target,caption:delta===0?'剛好達標':
+    (delta>0?'超標 ':'距目標還差 ')+'NT$ '+amountText(Math.abs(delta))};
+}
+
+export function renderGoal(root,gross) {
+  const goal=grossGoal(gross);
+  const line=document.createElement('div'),label=document.createElement('span'),value=document.createElement('strong');
+  label.textContent='月毛利目標 NT$ '+amountText(goal.target);
+  value.textContent=goal.percent==null?'待發布':'達成率 '+amountText(goal.percent)+'%';
+  line.append(label,value);
+  const bar=document.createElement('progress');
+  bar.max=100;bar.value=Math.max(0,Math.min(100,goal.percent||0));
+  bar.setAttribute('aria-label','月毛利達成率');bar.setAttribute('aria-valuetext',value.textContent);
+  const caption=document.createElement('b');
+  caption.textContent=goal.caption;
+  root.replaceChildren(line,bar,caption);
+}
 
 export function taipeiDay() {
   return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei'}).format(new Date());
@@ -25,13 +47,18 @@ export function parseCodes(raw) {
 export function decodeDay(snap) {
   const [date,host]=snap.id.split('~');
   const slot={date,host,id:snap.id};
-  if (!snap.exists()) return {...slot,codes:[],revision:''};
+  if (!snap.exists()) return {...slot,codes:[],helpers:[],revision:''};
   const data=snap.data();
   const revision=data.updatedAt.seconds+'.'+data.updatedAt.nanoseconds;
   try {
-    return {...slot,codes:parseCodes(data.codes), revision};
+    const codes=parseCodes(data.codes);
+    const helpers=codes.map((_,i)=>{
+      const value=data.helpers?.[i];
+      return typeof value==='string'&&value.length<=40?value.trim():'';
+    });
+    return {...slot,codes,helpers,revision};
   } catch {
-    return {...slot,codes:[], revision, invalid:true};
+    return {...slot,codes:[],helpers:[],revision,invalid:true};
   }
 }
 
@@ -51,15 +78,17 @@ export function marginSummary(totals,month){
 }
 
 // Separate slots allow two presenters to save the same date independently.
-export async function submitDay(api,db,email,date,raw,revision,active,host='') {
+export async function submitDay(api,db,email,date,raw,revision,active,host='',helpers=[]) {
   if (!daysInMonth(date.slice(0,7)).includes(date) || date>taipeiDay()) throw Error('請選擇已上播的日期。');
   const codes=parseCodes(raw);
+  if(helpers.length!==codes.length||helpers.some(h=>typeof h!=='string'||!h.trim()||h.length>40))
+    throw Error('請逐團填入小幫手姓名。');
   const ref=api.doc(db,'hostCalendars',recipientKey(email),'days',calendarId(date,host));
   return api.runTransaction(db,async tx=>{
     const current=decodeDay(await tx.get(ref));
     if (!active()) throw Error('帳號或日期已變更。');
     if (current.revision!==revision) throw Error('另一台裝置已修改這天的貨號，請重新載入後核對。');
-    tx.set(ref,{codes:codes.join('\n'),updatedAt:api.serverTimestamp()});
+    tx.set(ref,{codes:codes.join('\n'),helpers:helpers.map(h=>h.trim()),updatedAt:api.serverTimestamp()});
   });
 }
 
