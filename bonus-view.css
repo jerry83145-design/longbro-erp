@@ -51,6 +51,18 @@ td:first-child,th:first-child{width:21%}
 tr:last-child td{border:0}
 footer{text-align:center;padding:30px 0;font-size:13px;line-height:1.8}
 #account{padding-bottom:8px}
+#team-summary {padding:22px 26px;margin:0 0 18px;background:var(--ink);color:#fff;border-radius:18px;border-left:7px solid var(--yellow)}
+.team-figures{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.team-figures>div+div{border-left:1px solid #ffffff42;padding-left:22px}
+.team-figures h2{font-size:15px;font-weight:500}
+.team-figures strong{font-size:clamp(22px,3.6vw,34px);letter-spacing:-.02em;overflow-wrap:anywhere}
+.team-figures #monthly-margin{color:var(--yellow)}
+#team-summary p{font-size:13px;color:#d6d8d3}
+#host-picker{display:grid;gap:6px;font-size:14px;font-weight:700;margin-top:14px}
+#team-host{min-width:0;width:100%}
+.cal-item.team-label{border:0;font-size:13px;color:#62655f;padding:10px 0 0}
+.cal-item.team-amount{font-size:15px;font-weight:700;border:0;margin-top:4px}
+.cal-item.team-amount span{color:var(--ink)}
 #calendar{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);margin:0 0 22px;background:#fff;border:1px solid var(--line);border-radius:20px;overflow:hidden}
 .month-panel,.day-panel{min-width:0;padding:22px}
 .day-panel{border-left:1px solid var(--line);background:#fcfcf9}
@@ -89,6 +101,8 @@ footer{text-align:center;padding:30px 0;font-size:13px;line-height:1.8}
  #cal-grid button{min-height:44px}.legend{margin-top:8px}
 }
 @media(max-width:620px){
+ #team-summary{padding:16px 13px}.team-figures{gap:8px}.team-figures h2{font-size:13px}
+ .team-figures>div+div{padding-left:10px}.team-figures strong{font-size:clamp(16px,4.75vw,23px)}
  .bar{min-height:60px;gap:8px}.tag{font-size:12px;padding-left:8px}.brand{font-size:17px}.brand svg{width:24px}
  #signin{grid-template-columns:1fr;margin-top:28px}.art{min-height:136px}.art span{width:67px}
  .welcome{padding:26px 21px}.heading{margin:22px 0 14px}.heading label{display:flex;align-items:center;justify-content:space-between;width:100%}
