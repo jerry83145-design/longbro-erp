@@ -314,7 +314,7 @@ function showPersonal(result,index) {
   const data=personalPreview(result,index);if(!data)return;
   const dialog=document.createElement('dialog');dialog.className='order-check bonus-preview';
   dialog.setAttribute('aria-label','個人獎金預覽');
-  dialog.innerHTML=`<form method="dialog"><header><small>員工畫面預覽　／　尚未發布</small>
+  dialog.innerHTML=`<form method="dialog"><header><small>個人明細預覽　／　目前試算</small>
     <h2>${esc(data.name)} 的獎金試算</h2><p>${esc(data.month)}　${data.role}</p></header>
     <div class="bonus-headline">預估獎金<b>${amount(data.bonus)} 元</b></div>
     <p>依目前已核對的資料試算，金額會隨當月業績變動。</p>
@@ -462,7 +462,7 @@ function chooseGroups(file,config,batches){
   });
 }
 
-export function initBonusTrial(root,{onChange,getStore=()=>localStorage}={}) {
+export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishHosts}={}) {
   let batches=[], uid='', config, month=months[0], snapshot, result;
   let pending=0,committed;
   const summaries=new WeakMap();
@@ -480,7 +480,7 @@ export function initBonusTrial(root,{onChange,getStore=()=>localStorage}={}) {
   const defaults=()=>({finals:[],dates:{},terms:{}});
   function setOwner(next) {
     if(uid===next)return;
-    for(const dialog of document.querySelectorAll('dialog.bonus-preview,dialog.bonus-picker,dialog.bonus-cash')){
+    for(const dialog of document.querySelectorAll('dialog.bonus-preview,dialog.bonus-picker,dialog.bonus-cash,dialog.host-publisher')){
       dialog.close();dialog.remove();
     }
     uid=next;root.hidden=true;root.open=false;content.replaceChildren();message.textContent='';
@@ -566,6 +566,20 @@ export function initBonusTrial(root,{onChange,getStore=()=>localStorage}={}) {
     }
     if(focused)content.querySelector('[data-bonus-input="'+focused+'"]')?.focus({preventScroll:true});
   }
+  root.querySelector('[data-host-admin]')?.addEventListener('click',()=>{
+    if(!uid||!result||pending||!publishHosts){
+      message.textContent='請先確認管理者已登入，並等待試算儲存完成。';return;
+    }
+    const current=result;
+    publishHosts(month,current.people.map((_,i)=>personalPreview(current,i)),
+      ()=>result===current&&!pending&&config===committed);
+  });
+  root.querySelector('[data-host-copy]')?.addEventListener('click',async()=>{
+    const url=new URL('./bonus.html',window.location.href).href;
+    const status=root.querySelector('[data-copy-status]');
+    try{await navigator.clipboard.writeText(url);status.textContent='已複製主播網址';}
+    catch{status.textContent=url;}
+  });
   root.addEventListener('toggle',render);
   monthSelect.addEventListener('change',()=>{month=monthSelect.value;render();});
   content.addEventListener('click',e=>{

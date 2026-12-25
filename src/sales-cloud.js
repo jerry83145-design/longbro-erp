@@ -26,6 +26,15 @@ async function fingerprint(json){
   const bytes=await crypto.subtle.digest('SHA-256',textEncoder.encode(json));
   return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
 }
+export async function syncedSalesVersion(store,uid){
+  await store.assertCurrent?.();
+  const json=JSON.stringify(validate(currentData(store,uid),uid));
+  const hash=await fingerprint(json);
+  const base=JSON.parse(store.getItem(trackingKey(uid))||'null');
+  if(!base?.version || base.hash!==hash || JSON.stringify(currentData(store,uid))!==json)
+    throw Error('本機修改尚未完成同步。請先按「立即同步」，完成後再發布。');
+  return base.version;
+}
 async function convert(bytes,stream){
   return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 }

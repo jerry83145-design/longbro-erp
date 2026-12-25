@@ -1,8 +1,9 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
 import { initSalesCalculation } from "./sales-calculation.js?v=20261225-sales-sku";
-import { initBonusTrial } from "./sales-bonus.js?v=20261225-sales-sku";
+import { initBonusTrial } from "./sales-bonus.js?v=20261225-host";
+import { openPublisher } from "./host-publishing.js?v=20261224-1";
 import { initSalesTransfer } from "./sales-transfer.js?v=20261225-sales-sku";
-import { initSalesCloud } from "./sales-cloud.js?v=20261225-sales-sku";
+import { initSalesCloud, syncedSalesVersion } from "./sales-cloud.js?v=20261225-host";
 import { openSalesStore, storageFailure } from "./sales-store.js?v=20261224-storage";
 import { lineEndpointConfig } from "./line-endpoint-config.js";
 import { initPayrollPage, setPayrollCloudContext } from "./payroll-30day.js?v=20261129-employee-manager";
@@ -552,6 +553,18 @@ const transferRoot = salesRoot.querySelector("[data-sales-transfer]");
 let salesStore = null, salesSession = 0;
 const salesCallbacks = {
   getStore: () => salesStore,
+  publishHosts(month, previews, unchanged) {
+    const store = salesStore;
+    const uid = store?.uid;
+    const active = () => !!uid && store === salesStore && unchanged() &&
+      auth?.currentUser?.uid === uid && auth.currentUser.emailVerified &&
+      allowedEmails.includes(auth.currentUser.email) && !isReadonlyEmail(auth.currentUser.email);
+    if (!active()) return;
+    openPublisher({
+      api: firebaseApi, db, uid, active, reserved: allowedEmails,
+      versionForPublish: () => syncedSalesVersion(store, uid)
+    }, month, previews);
+  },
   onChange: () => salesCloud.changed(),
   canLoad: () => salesStore && !bonusTrial.hasPending() && !salesPage.hasPostingDrafts() && !salesPage.hasConcurrentEdit() &&
     !document.querySelector("dialog.order-check[open]") && !document.activeElement?.matches("#salesView input, #salesView textarea"),
