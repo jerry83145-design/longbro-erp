@@ -63,7 +63,7 @@ async function run(){
             '  window.useTestOwner=(api,dbTest,user)=>{firebaseApi=api;db=dbTest;auth={currentUser:user};return setSalesOwner(user);};');
           return js(app);
         }
-        if(!manager&&!['bonus.html','bonus-view.css','src/bonus-view.js','src/host-statement.js'].includes(file))throw Error('Unexpected staff resource: '+file);
+        if(!manager&&!['bonus.html','bonus-view.css','src/bonus-view.js','src/host-statement.js','src/host-calendar.js'].includes(file))throw Error('Unexpected staff resource: '+file);
         return route.fulfill({path:path.join(root,file)});
       });
       if(manager==='erp'){await page.goto(base+'index.html');return page;}
@@ -162,7 +162,7 @@ async function run(){
       const uid='manager-'+runId;
       window.mock.sub=uid;
       const db=api.getFirestore(initializeApp({projectId:'demo-host-bonus',apiKey:'demo',appId:'demo'}));
-      const {trialBySku}=await import('./src/sales-bonus.js?v=20261225-host');
+      const {trialBySku}=await import('./src/sales-bonus.js?v=20261226-calendar');
       const item={row:2,price:900000,sku:'TEST-1',quantity:1,override:'',name:'商品',spec:''};
       const date='2026-12-21',key=JSON.stringify([date,item.sku]);
       const config={dates:{[JSON.stringify([item.sku])]:date},terms:{[key]:{host:'範例主播',helper:'其他人',cost:'100000'}},
@@ -170,6 +170,10 @@ async function run(){
           {id:'order',row:2,original:900000,status:'已成立',payment:'已付款',items:[item]}]}]};
       config.terms[key].confirmed=trialBySku([],config,'2026-12').rows[0].signature;
       localStorage.setItem('longbro:bonusTrial:v1:'+uid, JSON.stringify(config));
+      localStorage.setItem('longbroSalesCalculation:v1',JSON.stringify([150,90].map((n,i)=>{
+        const orders=[{id:'daily-'+i,row:2,original:n,payment:'已付款',status:'已成立',items:[{...item,sku:'0002',price:n}]}];
+        return {id:'saved-'+i,name:'receipt-'+i,sheet:'Orders',orders,savedOrders:orders,savedAt:'2026-12-0'+(i+1)};
+      })));
       await window.useTestOwner(api,db,{uid,email:owner,emailVerified:true});
     },{owner,runId,remote});
     await erp.click('[data-view="sales"]');
@@ -187,10 +191,112 @@ async function run(){
     assert.ok(await erp.locator('.host-publisher').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await erp.locator('[data-recipients] > div').filter({hasText:recipient}).getByRole('button').click();
     await erp.getByText('已撤回。',{exact:true}).waitFor();
+    await erp.click('[data-close]');
+    const performer=await start(recipient);
+    await performer.click('#login');
+    await performer.selectOption('#month','2026-12');
+    await performer.locator('#day-note').getByText(/開通月曆/).waitFor();
+    assert.equal(await performer.locator('#codes').isVisible(),false);
+    await erp.click('[data-host-calendar]');
+    const review=erp.locator('.calendar-review');
+    await review.locator('[data-register]').waitFor();
+    await review.locator('[name=person]').fill('範例主播');
+    await review.locator('[name=email]').fill(recipient);
+    await review.getByText('開通月曆',{exact:true}).click();
+    await review.locator('[data-status]').getByText(/已開通月曆/).waitFor();
+    await performer.locator('#codes').waitFor();
+    assert.equal(await performer.locator('#cal-grid button').count(),31);
+    await performer.click('[data-date="2026-12-21"]');
+    await performer.fill('#codes','TEST-1、TEST-1');
+    await performer.click('#save-day');
+    await performer.locator('#day-items').getByText('待核對').waitFor();
+    await performer.waitForFunction(()=>document.querySelector('#codes').value==='TEST-1');
+    await performer.click('[data-date="2026-12-22"]');
+    await performer.fill('#codes','TEST-1');
+    await performer.click('#save-day');
+    await performer.locator('#day-note').getByText(/已登記在/).waitFor();
+    performer.once('dialog',d=>d.accept());
+    await performer.click('[data-date="2026-12-21"]');
+    assert.doesNotMatch(await performer.innerText('body'),/900,000|100,000|其他人/);
+    await photo(performer,'calendar-pending');
+    await review.locator('[data-reload]').click();
+    const card=review.locator('.review-card').filter({hasText:recipient});
+    await card.getByText('當日銷售合計　NT$ 900,000',{exact:true}).waitFor();
+    await photo(erp,'review-calendar');
+    await card.getByText('核對並發布銷售').click();
+    await performer.locator('#day-items').getByText('NT$ 900,000',{exact:true}).waitFor();
+    assert.match(await performer.innerText('#day-items'),/獎金待試算/);
+    assert.equal(await performer.isVisible('#codes'),false);
+    const accessCalendar=(page,email)=>page.evaluate(async address=>{
+      const ok=async fn=>{try{await fn();return true;}catch(err){if(err.code==='permission-denied')return false;throw err;}};
+      const p=api.doc(database,'hostCalendars',address);
+      const d=api.doc(p,'days','2026-12-21'),ap=api.doc(p,'approved','2026-12-21');
+      const doc={codes:'TEST-2',updatedAt:api.serverTimestamp()};
+      return Promise.all([ok(()=>api.getDocFromServer(d)),ok(()=>api.getDocFromServer(ap)),
+        ok(()=>api.getDocsFromServer(api.collection(p,'approved'))),ok(()=>api.getDocsFromServer(api.collection(database,'hostCalendars'))),
+        ok(()=>api.setDoc(d,doc)),ok(()=>api.setDoc(ap,{items:[{sku:'TEST-1',sales:99}],updatedAt:api.serverTimestamp()})),
+        ok(()=>api.setDoc(api.doc(p,'days','2027-02-29'),doc)),
+        ok(()=>api.setDoc(api.doc(p,'days','2026-12-23'),{...doc,sales:99})),ok(()=>api.setDoc(p,{name:'冒用',enabled:true})),
+        ok(()=>api.deleteDoc(ap)),ok(()=>api.setDoc(api.doc(p,'days','2027-03-01'),doc))]);
+    },email);
+    const noCalendar=Array(11).fill(false);
+    assert.deepEqual(await accessCalendar(performer,recipient),[true,true,true,...noCalendar.slice(3)]);
+    for(const page of [alpha,beta,audit,await start(recipient,false),await start(recipient,true,'password')]){
+      assert.deepEqual(await accessCalendar(page,recipient),noCalendar);
+    }
+    const approved=await performer.evaluate(async email=>(await api.getDocFromServer(api.doc(database,'hostCalendars',email,'approved','2026-12-21'))).data(),recipient);
+    assert.deepEqual(approved.items,[{sku:'TEST-1',sales:900000}]);
+    assert.deepEqual(Object.keys(approved).sort(),['items','updatedAt']);
+    await card.getByText('已發布銷售').waitFor();
+    await review.locator('[data-close]').click();
+    await erp.click('[data-host-admin]');
+    await erp.selectOption('[data-host]',{label:'範例主播'});
+    await erp.waitForFunction(()=>document.querySelector('[data-address]').readOnly);
+    assert.equal(await erp.inputValue('[data-address]'),recipient);
+    await erp.click('[data-share]');
+    await performer.locator('#day-items').getByText('NT$ 28,500',{exact:true}).waitFor();
+    assert.doesNotMatch(await performer.innerText('body'),/100,000|其他人|成本|毛利/);
+    assert.equal(await performer.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await photo(performer,'calendar');
+    await performer.setViewportSize({width:1280,height:850});
+    await photo(performer,'calendar-desktop');
+    await erp.locator('[data-recipients] > div').filter({hasText:recipient}).getByRole('button').click();
+    await performer.getByText(/這個月份還沒有/).waitFor();
+    await erp.click('[data-close]');
+    await erp.click('[data-host-calendar]');
+    await card.getByText('撤回本日銷售').click();
+    await performer.locator('#codes').waitFor();
+    assert.doesNotMatch(await performer.innerText('body'),/900,000|28,500/);
+    await performer.click('[data-date="2026-12-22"]');
+    await performer.fill('#codes','0002');
+    await performer.click('#save-day');
+    await performer.locator('#day-items').getByText('待核對').waitFor();
+    await review.locator('[data-reload]').click();
+    const dailyCard=card.filter({hasText:'2026-12-22'});
+    await dailyCard.getByText('當日銷售合計　NT$ 240',{exact:true}).waitFor();
+    await dailyCard.getByText('核對並發布銷售').click();
+    await performer.locator('#day-items').getByText('NT$ 240',{exact:true}).waitFor();
+    await dailyCard.getByText('帶入上播日與主播').click();
+    await review.waitFor({state:'detached'});
+    await erp.waitForFunction(()=>document.querySelector('[data-cloud-status]').textContent.includes('已同步'));
+    await erp.click('[data-host-calendar]');
+    await dailyCard.getByText('已發布銷售').waitFor();
+    assert.equal(await dailyCard.getByText('帶入上播日與主播').count(),0);
+    if(!await review.locator('[data-roster]').isVisible()) await review.locator('summary').click();
+    await review.locator('[data-roster] > div').filter({hasText:recipient}).getByRole('button',{name:'停用'}).click();
+    await performer.waitForFunction(()=>!document.querySelector('#day-items').textContent.includes('240'));
+    assert.deepEqual(await accessCalendar(performer,recipient),noCalendar);
+    await performer.selectOption('#month','2027-02');
+    assert.equal(await performer.locator('#cal-grid button').count(),28);
+    assert.equal(await performer.locator('#codes').isVisible(),false);
+    await performer.click('#exit');
+    assert.equal(await performer.innerText('#cal-grid'),'');
+    assert.ok(!(await performer.textContent('body')).includes('TEST-1'));
+    console.log('PASS: calendar enrollment, edit and duplicate check, SKU reconciliation, approval lock, exact sales and bonus isolation, revocation and sign-out.');
     assert.deepEqual(errors,[]);
     console.log('PASS: actual ERP controls, synced trial, preview 28500, publish and withdraw.');
     console.log('PASS: owner publish, stale writes, mobile, two hosts, only own verified Google account, unverified, wrong provider, anonymous, read-only, no list/write/ERP access, month, revoke, logout.');
   } finally { await browser.close(); }
 }
-const timeout=setTimeout(()=>{console.error('Emulator timeout');process.exit(1);},90000);
+const timeout=setTimeout(()=>{console.error('Emulator timeout');process.exit(1);},130000);
 run().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>clearTimeout(timeout));
