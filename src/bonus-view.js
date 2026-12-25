@@ -1,14 +1,17 @@
 import {firebaseConfig} from './firebase-web.js';
-import {amountText, trialMonths, watchOwnStatement} from './host-statement.js?v=20261224-1';
+import {amountText, trialMonths, watchOwnStatement} from './host-statement.js?v=20261226-calendar';
+import {daysInMonth, parseCodes, submitDay, taipeiDay, watchCalendar} from './host-calendar.js?v=20261226-calendar';
 
 const byId=id=>document.getElementById(id);
 const login=byId('login'), exit=byId('exit'), month=byId('month'), retry=byId('retry');
 const note=byId('login-note'), notice=byId('notice'), rows=byId('rows'), published=byId('published');
 for(const m of trialMonths) month.add(new Option(m.replace('-',' 年 ')+' 月',m));
-const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei'}).format(new Date()).slice(0,7);
+const today=taipeiDay().slice(0,7);
 month.value=trialMonths.includes(today)?today:(today<trialMonths[0]?trialMonths[0]:trialMonths.at(-1));
 
+let statement=null;
 function clearStatement() {
+  statement=null;
   published.hidden=true;
   rows.replaceChildren();
   for (const key of ['amount','owner','updated','count','notice']) byId(key).textContent='';
@@ -17,7 +20,7 @@ function clearStatement() {
 function display(state, data, time) {
   clearStatement();
   if(state==='empty') {
-    notice.textContent='這個月份還沒有發布給此帳號的試算。\n請核對上方信箱和月份，或請管理者確認發布。';
+    notice.textContent='這個月份還沒有發布獎金試算。已核對的銷售額可在上方月曆查看。';
     retry.hidden=false;
     return;
   }
@@ -26,6 +29,7 @@ function display(state, data, time) {
     retry.hidden=false;
     return;
   }
+  statement=data;
   byId('amount').textContent=amountText(data.bonus);
   byId('count').textContent=data.items.length;
   byId('owner').textContent=data.name+'　／　主播';
@@ -41,6 +45,81 @@ function display(state, data, time) {
   published.hidden=false;
 }
 
+const grid=byId('cal-grid'),editor=byId('codes'),save=byId('save-day'),panel=byId('calendar');
+const entry=byId('day-entry'), dayItems=byId('day-items'), feedback=byId('day-note');
+const setNote=(s='',tone='')=>{feedback.textContent=s;feedback.dataset.tone=tone;};
+const money=n=>'NT$ '+amountText(n);
+const sum=(items,key)=>items.reduce((n,i)=>n+Math.round(100*i[key]),0)/100;
+let chosen='', name='', entries=new Map(), dirty=false, writing=false, revision='', calendarStatus='';
+function clearCalendar(){
+  panel.hidden=true;entries.clear();name='';calendarStatus='';chosen='';revision='';
+  grid.replaceChildren();dayItems.replaceChildren();editor.value='';setNote();
+  byId('cal-name').textContent=byId('day-count').textContent=byId('cal-date').textContent='';
+  entry.hidden=true;byId('day-refresh').hidden=true;
+  dirty=writing=month.disabled=save.disabled=editor.disabled=false;
+}
+function dayRow(label,value,done=false){
+  const line=document.createElement('div'),a=document.createElement('b'),b=document.createElement('span');
+  line.className='cal-item'+(done?' done':'');
+  a.textContent=label;b.textContent=value;line.append(a,b);dayItems.append(line);
+}
+function allowChange(){
+  return !writing && (!dirty || confirm('當日貨號還沒儲存，確定放棄修改？'));
+}
+function choose(date){
+  if(date===chosen || !allowChange())return;
+  chosen=date;dirty=false;setNote();drawCalendar();
+  grid.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+}
+function drawCalendar(){
+  if(!chosen)return;
+  const now=taipeiDay(),selected=entries.get(chosen);
+  const bonuses=statement?.items||[];
+  panel.hidden=false;
+  byId('cal-name').textContent=name?name+' 的上播日':'選擇上播日';
+  const todayButton=byId('go-today');
+  todayButton.hidden=!trialMonths.includes(now.slice(0,7));
+  todayButton.disabled=writing;
+  grid.replaceChildren();
+  for(const date of daysInMonth(chosen.slice(0,7))){
+    const data=entries.get(date),btn=document.createElement('button');
+    const count=data?.codes.length||0, done=!!data?.approved || bonuses.some(i=>i.date===date);
+    btn.type='button';btn.textContent=String(Number(date.slice(-2)));btn.dataset.date=date;
+    btn.setAttribute('aria-pressed',String(date===chosen));
+    btn.setAttribute('aria-label',date+(count?' 已登記 '+count+' 團':'')+(done?' 已發布':''));
+    if(date.endsWith('-01'))btn.style.gridColumnStart=String(new Date(date+'T00:00:00Z').getUTCDay()+1);
+    if(date===now)btn.setAttribute('aria-current','date');
+    btn.disabled=writing||date>now;
+    const marks=document.createElement('small');
+    if(count&&!data.approved)marks.append(document.createElement('i'));
+    if(done){const i=document.createElement('i');i.className='done';marks.append(i);}
+    btn.append(marks);btn.onclick=()=>choose(date);grid.append(btn);
+  }
+  const earned=bonuses.filter(i=>i.date===chosen),sales=selected?.approved||[];
+  const codes=[...new Set([...(selected?.codes||[]),...earned.map(i=>i.sku)])];
+  byId('cal-date').textContent=Number(chosen.slice(5,7))+' 月 '+Number(chosen.slice(-2))+' 日';
+  byId('day-count').textContent=codes.length?codes.length+' 團':'';
+  dayItems.replaceChildren();
+  for(const code of codes){
+    const sale=sales.find(i=>i.sku===code),bonus=earned.find(i=>i.sku===code);
+    dayRow(code,[sale?'銷售 '+money(sale.sales):selected?.codes.includes(code)?'待核對':'',
+      bonus?'預估獎金 '+money(bonus.bonus):sale?'獎金待試算':''].filter(Boolean).join(' · '),!!sale||!!bonus);
+  }
+  if(sales.length)dayRow('當日銷售合計',money(sum(sales,'sales')),true);
+  if(earned.length)dayRow(earned.length===codes.length?'當日預估獎金':'已發布預估獎金',money(sum(earned,'bonus')),true);
+  const locked=!!selected?.approved;
+  entry.hidden=!name || locked || chosen>now;
+  if(!dirty&&!writing){
+    editor.value=selected?.codes.join('\n')||'';revision=selected?.revision||'';
+    setNote(calendarStatus||(chosen>now?'尚未到上播日。':locked?'已核對。如需更正，請聯絡管理者撤回當日銷售。':
+      selected?.invalid?'貨號格式有誤，請重新填寫。':selected?.codes.length?'已登記，待管理者核對銷售額。':''));
+  }else if(dirty&&revision!==(selected?.revision||'')){
+    setNote('這天已在其他裝置修改，請重新載入。','error');
+  }
+  byId('day-refresh').hidden=!(dirty&&revision!==(selected?.revision||'') || calendarStatus.startsWith('暫時'));
+  save.disabled=editor.disabled=month.disabled=writing;
+}
+
 async function start(){
   const [appApi,authApi,api]=await Promise.all([
     import('https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js'),
@@ -54,21 +133,37 @@ async function start(){
   const db=api.getFirestore(app);
   const provider=new authApi.GoogleAuthProvider();
   provider.setCustomParameters({prompt:'select_account'});
-  let user=null, stop, epoch=0;
+  let user=null, stop, stopCalendar, epoch=0;
   function reset(){
     ++epoch;
-    stop?.();stop=null;clearStatement();
+    stop?.();stop=null;stopCalendar?.();stopCalendar=null;clearStatement();clearCalendar();
   }
-  function read(){
+  function read(preferred){
     reset();
     if(!user)return;
     const current=epoch;
     const valid=()=>current===epoch && !!user && user.uid===auth.currentUser?.uid;
-    display('waiting');
+    const now=taipeiDay();
+    chosen=typeof preferred==='string' && preferred.startsWith(month.value)?preferred:
+      now.startsWith(month.value)?now:month.value+'-01';
+    calendarStatus='正在讀取月曆…';display('waiting');drawCalendar();
     try{
       stop=watchOwnStatement(api,db,user,month.value,
-        (...args)=>{if(valid())display(...args);},()=>{if(valid())display('error');});
+        (...args)=>{if(valid()){display(...args);drawCalendar();}},()=>{if(valid()){display('error');drawCalendar();}});
     }catch{display('error');}
+    function failCalendar(){
+      if(!valid())return;
+      entries.clear();name='';calendarStatus='暫時無法讀取月曆，請重新載入。';drawCalendar();
+    }
+    try{
+      stopCalendar=watchCalendar(api,db,user.email,(person,days)=>{
+        if(!valid())return;
+        name=person||'';
+        entries=new Map(days.map(d=>[d.date,d]));
+        calendarStatus=name?'':'請提供上方 Google 信箱給管理者開通月曆。';
+        drawCalendar();
+      },failCalendar);
+    }catch{failCalendar();}
   }
   function changeUser(next) {
     reset();
@@ -89,14 +184,59 @@ async function start(){
         '登入未完成，請在 Chrome 或 Safari 中開啟這個網址，並允許 Google 登入視窗。';
     }finally {login.disabled=false;}
   };
-  month.onchange=retry.onclick=read;
+  month.onchange=()=>{
+    if(!allowChange()){month.value=chosen.slice(0,7);return;}
+    read();
+  };
+  retry.onclick=byId('day-refresh').onclick=()=>{if(allowChange())read(chosen);};
+  byId('go-today').onclick=()=>{
+    if(!allowChange())return;
+    month.value=taipeiDay().slice(0,7);read(taipeiDay());
+  };
+  editor.oninput=()=>{dirty=true;setNote('尚未儲存');};
+  entry.onsubmit=async e=>{
+    e.preventDefault();
+    if(!user||!name||writing||entry.hidden)return;
+    const current=epoch,date=chosen;
+    const valid=()=>current===epoch&&chosen===date&&user?.uid===auth.currentUser?.uid;
+    try{
+      const codes=parseCodes(editor.value);
+      if(!codes.length){
+        if(!entries.get(date)?.codes.length)throw Error('請填寫貨號。');
+        if(!confirm('確定清空 '+date+' 登記的貨號？'))return;
+      }
+      for(const other of entries.values())if(other.date!==date){
+        const dup=codes.find(c=>other.codes.includes(c));
+        if(dup)throw Error(dup+' 已登記在 '+other.date+'，請先更正原本日期。');
+      }
+      writing=true;drawCalendar();setNote('正在儲存…');
+      await submitDay(api,db,user.email,date,codes.join('\n'),revision,valid);
+      if(!valid())return;
+      dirty=false;writing=false;drawCalendar();
+      setNote(codes.length?'已儲存 '+codes.length+' 團，待管理者核對。':'已清空當日貨號。','ok');
+    }catch(err){
+      if(valid()){writing=false;drawCalendar();setNote(/[\u3400-\u9fff]/.test(err.message)?err.message:'未儲存，請核對權限或重新載入。','error');byId('day-refresh').hidden=false;}
+    }
+  };
   exit.onclick=async()=>{
+    if(!allowChange())return;
     changeUser(null);login.disabled=true;
     try{await authApi.signOut(auth);}catch{location.reload();}
     finally{login.disabled=false;}
   };
-  window.addEventListener('offline',()=>{if(user){reset();display('error');}});
-  window.addEventListener('online',read);
+  let offlineDraft;
+  window.addEventListener('offline',()=>{
+    if(!user)return;
+    offlineDraft=dirty?{uid:user.uid,date:chosen,text:editor.value,revision}:null;
+    reset();display('error');
+    if(offlineDraft)notice.textContent='連線中斷，貨號尚未儲存。請保留此頁，連線恢復後再確認。';
+  });
+  window.addEventListener('online',()=>{
+    const draft=offlineDraft;offlineDraft=null;
+    if(!user||draft?.uid!==user.uid){read();return;}
+    month.value=draft.date.slice(0,7);read(draft.date);
+    editor.value=draft.text;revision=draft.revision;dirty=true;setNote('已恢復連線，請核對後再儲存。');
+  });
   window.addEventListener('pagehide',()=>changeUser(null));
   window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
 }

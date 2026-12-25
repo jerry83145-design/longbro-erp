@@ -1,7 +1,8 @@
 import { allowedEmails, firebaseConfig, readonlyEmails } from "./firebase-config.js";
 import { initSalesCalculation } from "./sales-calculation.js?v=20261225-sales-sku";
-import { initBonusTrial } from "./sales-bonus.js?v=20261225-host";
-import { openPublisher } from "./host-publishing.js?v=20261224-1";
+import { initBonusTrial } from "./sales-bonus.js?v=20261226-calendar";
+import { openPublisher } from "./host-publishing.js?v=20261226-calendar";
+import { openCalendarReview } from "./host-review.js?v=20261226-calendar";
 import { initSalesTransfer } from "./sales-transfer.js?v=20261225-sales-sku";
 import { initSalesCloud, syncedSalesVersion } from "./sales-cloud.js?v=20261225-host";
 import { openSalesStore, storageFailure } from "./sales-store.js?v=20261224-storage";
@@ -551,19 +552,26 @@ if (salesNav && incomeNav) incomeNav.before(salesNav);
 const salesRoot = document.querySelector("#salesView");
 const transferRoot = salesRoot.querySelector("[data-sales-transfer]");
 let salesStore = null, salesSession = 0;
-const salesCallbacks = {
-  getStore: () => salesStore,
-  publishHosts(month, previews, unchanged) {
+function hostContext(unchanged) {
     const store = salesStore;
     const uid = store?.uid;
     const active = () => !!uid && store === salesStore && unchanged() &&
       auth?.currentUser?.uid === uid && auth.currentUser.emailVerified &&
       allowedEmails.includes(auth.currentUser.email) && !isReadonlyEmail(auth.currentUser.email);
-    if (!active()) return;
-    openPublisher({
+    return {
       api: firebaseApi, db, uid, active, reserved: allowedEmails,
       versionForPublish: () => syncedSalesVersion(store, uid)
-    }, month, previews);
+    };
+}
+const salesCallbacks = {
+  getStore: () => salesStore,
+  publishHosts(month, previews, unchanged) {
+    const context=hostContext(unchanged);
+    if(context.active())openPublisher(context,month,previews);
+  },
+  reviewCalendar(month,unchanged,reconcile,assign) {
+    const context=hostContext(unchanged);
+    if(context.active())openCalendarReview(context,month,reconcile,assign);
   },
   onChange: () => salesCloud.changed(),
   canLoad: () => salesStore && !bonusTrial.hasPending() && !salesPage.hasPostingDrafts() && !salesPage.hasConcurrentEdit() &&

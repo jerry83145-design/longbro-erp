@@ -1,4 +1,5 @@
 import { amountText, makeStatement, recipientKey, trialMonths } from './host-statement.js?v=20261224-1';
+import { calendarRoster } from './host-review.js?v=20261226-calendar';
 
 // The directory is a manager-only document. One name ↔ one recipient per month.
 // A transaction changes both the directory and the isolated view, or neither.
@@ -13,6 +14,11 @@ export function publicationStore({api, db, uid, active, versionForPublish, reser
     if (reserved.some(value=>value.toLowerCase()===address)) throw Error('請使用主播個人的 Google 帳號，不能使用 ERP 管理或查帳帳號。');
     const view = api.doc(db, 'hostBonus', month, 'views', address);
     const version = statement ? await versionForPublish() : null;
+    if(statement){
+      const roster=await calendarRoster({api,db,active});
+      if(roster.some(r=>(r.email===address || r.name===name)&&
+         (!r.enabled||r.email!==address||r.name!==name)))throw Error('與主播月曆的姓名或信箱不符，或帳號已停用。');
+    }
     current();
     return api.runTransaction(db, async tx => {
       const latest = decode(await tx.get(directory));
@@ -20,6 +26,8 @@ export function publicationStore({api, db, uid, active, versionForPublish, reser
       const pair = latest.routes.find(r => r.email === address && r.name === name);
       const routes = latest.routes.filter(r => r !== pair);
       if (statement) {
+        const profile=(await tx.get(api.doc(db,'hostCalendars',address))).data();
+        if(profile&&(!profile.enabled||profile.name!==name))throw Error('請先核對主播月曆帳號。');
         if (routes.some(r => r.email === address || r.name === name))
           throw Error('該主播或信箱已有其他綁定。請先核對並撤回原本的發布。');
         const source = await tx.get(api.doc(db,'salesSync',uid));
@@ -69,19 +77,21 @@ export function openPublisher(context, month, previews) {
   const select = el('host'), email = el('address'), status = el('result'), share = el('share');
   const list = el('recipients'), summary = el('summary');
   const live = ()=>dialog.open && context.active();
-  let directory, busy=false;
+  let directory, busy=false, roster=[];
   el('month').textContent=month;
   hosts.forEach((p,i)=>select.add(new Option(p.name, String(i))));
   function toggle() {
     const p = select.value === '' ? null : hosts[Number(select.value)];
     const pair=directory?.routes.find(r=>r.name===p?.name);
+    const profile=roster.find(r=>r.name===p?.name);
     select.disabled = busy || !directory || !hosts.length;
     email.disabled = !p || busy;
-    email.readOnly = !!pair;
-    email.value = pair?.email || '';
+    email.readOnly = !!pair || !!profile;
+    email.value = pair?.email || profile?.email || '';
     share.textContent = pair ? '更新本人試算' : '發布給本人';
-    share.disabled = busy || !p || !Number.isFinite(p.bonus);
+    share.disabled = busy || !p || !Number.isFinite(p.bonus) || profile?.enabled===false;
     summary.textContent = !hosts.length ? '請先填入主播姓名並確認整團。' : !p ? '' :
+      profile?.enabled===false ? '主播月曆已停用，請先核對帳號。' :
       share.disabled && !Number.isFinite(p.bonus) ? '金額待確認，無法發布。' :
       p.items.length+' 團 · 預估 '+amountText(p.bonus)+' 元';
   }
@@ -128,5 +138,7 @@ export function openPublisher(context, month, previews) {
   el('close').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);dialog.showModal();render();
-  store.read().then(data=>{if(live()){directory=data;status.textContent='';render();}}).catch(error=>{if(live())fail(error);});
+  Promise.all([store.read(),calendarRoster(context)]).then(([data,people])=>{
+    if(live()){directory=data;roster=people;status.textContent='';render();}
+  }).catch(error=>{if(live())fail(error);});
 }

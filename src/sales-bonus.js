@@ -303,6 +303,101 @@ export function trialBySku(batches, config, month) {
     hasIssues:pending.length>0||rows.some(r=>r.issue),total:Object.values(pools).reduce((a,b)=>a+b,0)};
 }
 
+// Work from a private copy. A host submission must never add revenue, set a
+// confirmed flag, replace a prior assignment, or become an order source.
+export function assignCalendarDays(config,days) {
+  const next={...config,dates:{...config.dates},terms:{...config.terms}};
+  for(const {date,name,codes} of days)for(const sku of codes){
+    const id=key(sku),ref=key(date,sku),term=next.terms[ref]||{};
+    if(!validDay(date)||!name||!readableSku(sku)||(next.dates[id]&&next.dates[id]!==date)||
+       (term.host&&term.host!==name))throw Error('上播日或主播與既有資料不符。');
+    if(next.dates[id]!==date||term.host!==name){
+      next.dates[id]=date;
+      next.terms[ref]={...term,host:name,confirmed:null};
+    }
+  }
+  return next;
+}
+
+export function reconcileCalendar(batches,config,month,days) {
+  const claims=new Map(),daily=new Map(),changed=new Set();
+  const finalSkus=new Set(config.finals.flatMap(f=>f.skus));
+  for(const day of days)for(const sku of day.codes){
+    const entries=claims.get(sku)||[];
+    entries.push(day);claims.set(sku,entries);
+  }
+  for(const batch of batches.filter(b=>b.savedAt))
+    for(const change of activeSalesChanges(batch,batches))changed.add(String(change.id).trim());
+  const history=salesHistory(batches);
+  for(const [id,parts] of history){
+    const seen=new Set(),related=new Set();
+    const match=parts.length>1?matchSalesOrder(parts[0].o,history):null;
+    for(const {o} of parts){
+      for(const sku of [...orderSkus(o),...(o.omittedSkus||[])])related.add(sku);
+    }
+    for(const {o} of parts){
+      for(const sku of orderSkus(o)){
+        if(!claims.has(sku))continue;
+        const row=daily.get(sku)||{total:0,issue:'',count:0,baskets:[]};
+        daily.set(sku,row);
+        if(!id || seen.has(sku) || changed.has(id) || match?.duplicate || match?.reason)
+          row.issue='訂單重複、缺編號或有舊單變動';
+        seen.add(sku);
+        if(isCancelled(o))continue;
+        row.count++;row.baskets.push(related);
+        for(const i of o.items.filter(i=>skuText(i)===sku)){
+          const n=itemAmount(o,i);
+          if(!Number.isFinite(n))row.issue='待補代下實收或確認付款';
+          else row.total+=cents(n);
+        }
+      }
+    }
+  }
+  const proposed=[];
+  const rows=days.map(day=>{
+    const {date,name,codes}=day;
+    const items=codes.map(sku=>{
+      const ref=key(date,sku),oldDay=config.dates[key(sku)],oldHost=config.terms[ref]?.host;
+      const record=daily.get(sku),final=finalSkus.has(sku);
+      let issue='';
+      if(claims.get(sku).length>1)issue='重複登記　'+claims.get(sku).map(d=>d.name+' '+d.date.slice(5)).join('、');
+      else if(oldDay&&oldDay!==date)issue='已指定 '+oldDay+' 上播';
+      else if(oldHost&&oldHost!==name)issue='已指定主播 '+oldHost;
+      else if(!record&&!final)issue='找不到貨號，請核對或等候匯入';
+      else if(!day.enabled)issue='帳號已停用';
+      else proposed.push({date,name,codes:[sku]});
+      return {sku,issue,source:final?'整團完整檔':'已存每日銷售',assigned:oldDay===date&&oldHost===name};
+    });
+    return {...day,items};
+  });
+  const candidate=assignCalendarDays(config,proposed);
+  const trial=trialBySku(batches,candidate,month);
+  for(const day of rows.filter(d=>d.date.startsWith(month))){
+    for(const item of day.items){
+      const {sku}=item,record=daily.get(sku);
+      if(item.issue)continue;
+      if(finalSkus.has(sku)){
+        const r=trial.rows.find(x=>x.sku===sku&&x.date===day.date);
+        const hold=trial.pending.find(p=>p.skus.includes(sku));
+        if(hold)item.issue=hold.reason;
+        else if(!r)item.issue='完整檔無有效訂單';
+        else if(['請檢查核對金額','整團金額不符'].includes(r.issue))item.issue=r.issue;
+        else {item.sales=r.sales;item.orders=r.orderCount;}
+      }else if(record.issue||!record.count)item.issue=record.issue||'已取消或無有效訂單';
+      else {
+        for(const basket of record.baskets){
+          const dates=new Set([...basket].map(s=>candidate.dates[key(s)]));
+          if(dates.size>1)item.issue=dates.has(undefined)||dates.has('')?'同單其他貨號待確認上播日':'同單跨日開團，待確認';
+        }
+        if(!item.issue){item.sales=record.total/100;item.orders=record.count;}
+      }
+    }
+    day.ready=!!day.items.length&&day.items.every(i=>!i.issue&&Number.isFinite(i.sales));
+    day.total=day.ready?day.items.reduce((n,i)=>n+cents(i.sales),0)/100:null;
+  }
+  return rows.filter(day=>day.date.startsWith(month));
+}
+
 export function personalPreview(result,index){
   const p=result.people[index];
   if(!p)return null;
@@ -462,7 +557,7 @@ function chooseGroups(file,config,batches){
   });
 }
 
-export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishHosts}={}) {
+export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishHosts,reviewCalendar}={}) {
   let batches=[], uid='', config, month=months[0], snapshot, result;
   let pending=0,committed;
   const summaries=new WeakMap();
@@ -566,6 +661,15 @@ export function initBonusTrial(root,{onChange,getStore=()=>localStorage,publishH
     }
     if(focused)content.querySelector('[data-bonus-input="'+focused+'"]')?.focus({preventScroll:true});
   }
+  root.querySelector('[data-host-calendar]')?.addEventListener('click',()=>{
+    if(!uid||!result||pending||!reviewCalendar){
+      message.textContent='請先確認管理者已登入，並等待試算儲存完成。';return;
+    }
+    const current=result;
+    const active=()=>result===current&&!pending&&config===committed;
+    reviewCalendar(month,active,days=>reconcileCalendar(batches,config,month,days),
+      days=>active()&&saveDraft(assignCalendarDays(config,days)));
+  });
   root.querySelector('[data-host-admin]')?.addEventListener('click',()=>{
     if(!uid||!result||pending||!publishHosts){
       message.textContent='請先確認管理者已登入，並等待試算儲存完成。';return;
