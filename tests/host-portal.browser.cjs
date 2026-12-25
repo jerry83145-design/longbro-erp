@@ -162,7 +162,7 @@ async function run(){
       const uid='manager-'+runId;
       window.mock.sub=uid;
       const db=api.getFirestore(initializeApp({projectId:'demo-host-bonus',apiKey:'demo',appId:'demo'}));
-      const {trialBySku}=await import('./src/sales-bonus.js?v=20261226-calendar');
+      const {trialBySku}=await import('./src/sales-bonus.js?v=20261226-team');
       const item={row:2,price:900000,sku:'TEST-1',quantity:1,override:'',name:'商品',spec:''};
       const date='2026-12-21',key=JSON.stringify([date,item.sku]);
       const config={dates:{[JSON.stringify([item.sku])]:date},terms:{[key]:{host:'範例主播',helper:'其他人',cost:'100000'}},
@@ -172,6 +172,7 @@ async function run(){
       localStorage.setItem('longbro:bonusTrial:v1:'+uid, JSON.stringify(config));
       localStorage.setItem('longbroSalesCalculation:v1',JSON.stringify([150,90].map((n,i)=>{
         const orders=[{id:'daily-'+i,row:2,original:n,payment:'已付款',status:'已成立',items:[{...item,sku:'0002',price:n}]}];
+        orders.push({id:'shared-'+i,row:3,original:n,payment:'已付款',status:'已成立',items:[{...item,sku:'D-'+i,price:n}]});
         return {id:'saved-'+i,name:'receipt-'+i,sheet:'Orders',orders,savedOrders:orders,savedAt:'2026-12-0'+(i+1)};
       })));
       await window.useTestOwner(api,db,{uid,email:owner,emailVerified:true});
@@ -293,6 +294,77 @@ async function run(){
     assert.equal(await performer.innerText('#cal-grid'),'');
     assert.ok(!(await performer.textContent('body')).includes('TEST-1'));
     console.log('PASS: calendar enrollment, edit and duplicate check, SKU reconciliation, approval lock, exact sales and bonus isolation, revocation and sign-out.');
+    const company='common-'+runId+'@example.org';
+    await review.locator('[data-team] [name=account]').fill(company);
+    await review.locator('[data-team] [name=names]').fill('範例主播、乙主播');
+    await review.getByText('開通共用月曆',{exact:true}).click();
+    await review.getByText(/已儲存共用月曆/).waitFor();
+    const shared=await start(company),otherWindow=await start(company);
+    for(const page of [shared,otherWindow]){
+      await page.click('#login');await page.selectOption('#month','2026-12');
+      await page.getByRole('heading',{name:'團隊上播月曆'}).waitFor();
+      await page.click('[data-date="2026-12-21"]');
+      assert.equal(await page.isVisible('#day-entry'),false);
+      assert.equal(await page.innerText('#monthly-margin'),'尚未發布');
+    }
+    await shared.selectOption('#team-host','範例主播');
+    await shared.fill('#codes','TEST-1、D-0');await shared.click('#save-day');
+    await otherWindow.locator('#day-items').getByText('TEST-1',{exact:true}).waitFor();
+    await otherWindow.selectOption('#team-host','乙主播');
+    await otherWindow.fill('#codes','TEST-1');await otherWindow.click('#save-day');
+    await otherWindow.locator('#day-note').getByText(/已登記在/).waitFor();
+    await otherWindow.fill('#codes','D-1');await otherWindow.click('#save-day');
+    await shared.locator('#day-items').getByText('D-1',{exact:true}).waitFor();
+    assert.equal(await shared.inputValue('#codes'),'TEST-1\nD-0');
+    assert.doesNotMatch(await shared.innerText('body'),/900,000|預估獎金|個人獎金|800,000/);
+    await review.locator('[data-reload]').click();
+    const sharedCards=review.locator('[data-list] .review-card').filter({hasText:company});
+    for(const presenter of ['範例主播','乙主播']){
+      const item=sharedCards.filter({hasText:presenter});
+      await item.getByText('核對並發布銷售').click();
+      await item.getByText('已發布銷售',{exact:true}).waitFor();
+    }
+    await shared.locator('#monthly-sales').getByText('NT$ 900,240').waitFor();
+    assert.equal(await shared.innerText('#monthly-margin'),'尚未發布');
+    await review.getByRole('button',{name:'發布合計毛利',exact:true}).click();
+    await shared.locator('#monthly-margin').getByText('NT$ 800,000').waitFor();
+    assert.match(await otherWindow.innerText('#day-items'),/當日合計毛利\s*NT\$ 800,000/);
+    assert.doesNotMatch(await shared.innerText('body'),/獎金|28,500|100,000|其他人/);
+    assert.equal(await shared.isVisible('#day-entry'),false);
+    assert.equal(await shared.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await photo(shared,'team');
+    await otherWindow.setViewportSize({width:1280,height:840});await photo(otherWindow,'team-desktop');
+    const restrictions=(page)=>page.evaluate(async address=>{
+      const ok=async fn=>{try{await fn();return true;}catch(e){if(e.code==='permission-denied')return false;throw e;}};
+      const profile=api.doc(database,'hostCalendars',address),margin=api.doc(profile,'margins','2026-12');
+      const put=id=>ok(()=>api.setDoc(api.doc(profile,'days',id),{codes:'test',updatedAt:api.serverTimestamp()}));
+      return Promise.all([ok(()=>api.getDocFromServer(margin)),ok(()=>api.getDocsFromServer(api.collection(profile,'margins'))),
+        ok(()=>api.setDoc(margin,{totals:{},updatedAt:api.serverTimestamp()})),ok(()=>api.deleteDoc(margin)),
+        ok(()=>api.getDocFromServer(api.doc(database,'hostBonus','2026-12','views',address))),
+        put('2026-12-20'),put('2026-12-20~其他人'),put('2026-12-21~範例主播'),put('2026-12-21~乙主播~other'),
+        ok(()=>api.setDoc(profile,{hosts:['其他人'],enabled:true,name:'團隊共用'}))]);
+    },company);
+    const deniedTeam=Array(10).fill(false);
+    assert.deepEqual(await restrictions(shared),[true,...deniedTeam.slice(1)]);
+    for(const page of [alpha,audit,await start(company,false),await start(company,true,'password')]){
+      assert.deepEqual(await restrictions(page),deniedTeam);
+    }
+    const amounts=await shared.evaluate(async address=>(await api.getDocFromServer(api.doc(database,'hostCalendars',address,'margins','2026-12'))).data(),company);
+    assert.deepEqual(Object.keys(amounts).sort(),['totals','updatedAt']);
+    assert.deepEqual(amounts.totals,{'2026-12-21':800000});
+    await otherWindow.selectOption('#month','2027-01');
+    await otherWindow.locator('#team-summary').waitFor();
+    assert.doesNotMatch(await otherWindow.innerText('body'),/900,240|800,000|TEST-1|獎金/);
+    await review.getByRole('button',{name:'撤回合計毛利'}).click();
+    await shared.locator('#monthly-margin').getByText('尚未發布').waitFor();
+    assert.equal(await shared.innerText('#monthly-sales'),'NT$ 900,240');
+    await review.locator('[data-roster] > div').filter({hasText:company}).getByRole('button',{name:'停用'}).click();
+    await shared.getByText('共用月曆已停用。').waitFor();
+    assert.doesNotMatch(await shared.innerText('body'),/900,240|TEST-1|800,000|獎金/);
+    assert.deepEqual(await restrictions(shared),deniedTeam);
+    await otherWindow.click('#exit');
+    assert.ok(!(await otherWindow.textContent('body')).includes(company));
+    console.log('PASS: shared Gmail, simultaneous presenters, three SKUs, review lock, sales and margin separation, no personal awards, month isolation, revoke and disable.');
     assert.deepEqual(errors,[]);
     console.log('PASS: actual ERP controls, synced trial, preview 28500, publish and withdraw.');
     console.log('PASS: owner publish, stale writes, mobile, two hosts, only own verified Google account, unverified, wrong provider, anonymous, read-only, no list/write/ERP access, month, revoke, logout.');

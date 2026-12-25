@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
-import {daysInMonth,parseCodes} from '../src/host-calendar.js';
-import {reconcileCalendar,assignCalendarDays,trialBySku,useFinalFile} from '../src/sales-bonus.js';
+import {daysInMonth,parseCodes,marginSummary} from '../src/host-calendar.js';
+import {reconcileCalendar,assignCalendarDays,trialBySku,useFinalFile,teamMargins} from '../src/sales-bonus.js';
 const month='2026-12',date=month+'-03';
+const marginData=teamMargins({gross:100.01,rows:[
+  {date,confirmed:true,gross:152.14,host:'A',helper:'B'},
+  {date,confirmed:true,gross:-52.13,host:'C',helper:'D'},
+  {date:'2026-12-04',confirmed:true,gross:0},
+  {date,confirmed:false,gross:88888}]});
+assert.deepEqual(marginData,{[date]:100.01,'2026-12-04':0});
+assert.equal(marginSummary(marginData,month).total,100.01);
+assert.throws(()=>marginSummary(marginData,'2027-01'));
+assert.throws(()=>teamMargins({gross:1,rows:[]}));
+assert.deepEqual(teamMargins({gross:0,rows:[]}),{});
 const first={date,name:'甲',codes:['001','BK-2'],enabled:true};
 const line=(sku,price,row=2)=>({sku,price,quantity:1,row,override:'',name:'Test'});
 const order=(id,items)=>({id,items,status:'已成立',row:2,payment:'已付款',original:items.reduce((x,i)=>x+i.price,0)});
